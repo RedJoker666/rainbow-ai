@@ -1,0 +1,308 @@
+package controller
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"net/http"
+	"sort"
+	"strings"
+	"sync"
+	"time"
+
+	lmfpd "github.com/Ikaleio/dubias/sdk/go"
+	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/constant"
+	"github.com/QuantumNous/new-api/middleware"
+	"github.com/QuantumNous/new-api/model"
+	"github.com/QuantumNous/new-api/relay"
+	relaycommon "github.com/QuantumNous/new-api/relay/common"
+	"github.com/QuantumNous/new-api/relaykit/dto"
+	"github.com/QuantumNous/new-api/relaykit/types"
+	"github.com/gin-gonic/gin"
+)
+
+const (
+	detectionUpstreamError = "upstream_failed"
+	detectionNoQuota       = "insufficient_quota"
+	detectionRateLimited   = "rate_limited"
+	detectionRejected      = "request_rejected"
+	detectionIncomplete    = "incomplete_reply"
+	detectionTimeout       = "sample_timeout"
+	detectionBudgetCut     = "budget_truncated"
+	detectionStopped       = "stopped"
+)
+
+func detectionRelayError(err *types.NewAPIError) string {
+	switch err.GetErrorCode() {
+	case types.ErrorCodeInsufficientUserQuota, types.ErrorCodePreConsumeTokenQuotaFailed:
+		return detectionNoQuota
+	case types.ErrorCodeDoRequestFailed, types.ErrorCodeReadResponseBodyFailed, types.ErrorCodeBadResponseStatusCode:
+		return detectionUpstreamError
+	default:
+		if err.GetErrorType() == types.ErrorTypeUpstreamError {
+			return detectionUpstreamError
+		}
+		return detectionRejected
+	}
+}
+
+type modelDetectionTarget struct {
+	group, model, mapped string
+	channel              *model.Channel
+	key                  string
+	keyIndex             int
+	priority             int64
+	weight               uint
+}
+
+type modelDetectionSampleResult struct {
+	reply   string
+	failure string
+}
+
+type modelDetectionSampleKey struct{}
+
+type detectionSampleOptions struct {
+	stream, relaxed bool
+	expected        int
+	update          func(string, int)
+}
+
+type modelDetectionSampleCall struct {
+	writer *modelDetectionResponseWriter
+	stream bool
+	target *modelDetectionTarget
+	user   *model.UserBase
+	prompt string
+}
+
+// Run the shared middleware and Relay inside a fresh Gin context, with no
+// dashboard headers, affinity state or other user-controlled routing inputs.
+var modelDetectionSampleEngine = sync.OnceValue(func() *gin.Engine {
+	engine := gin.New()
+	engine.ForwardedByClientIP = false
+	_ = engine.SetTrustedProxies(nil)
+	engine.POST("/v1/chat/completions", middleware.BodyStorageCleanup(), func(c *gin.Context) {
+		ctx := c.Request.Context()
+		call := ctx.Value(modelDetectionSampleKey{}).(*modelDetectionSampleCall)
+		call.user.WriteContext(c)
+		c.Set("id", call.user.Id)
+		c.Set(common.RequestIdKey, common.NewRequestId())
+		c.Set("token_name", "model-detection")
+		common.SetContextKey(c, constant.ContextKeyRequestStartTime, time.Now())
+		common.SetContextKey(c, constant.ContextKeyTokenGroup, call.target.group)
+		common.SetContextKey(c, constant.ContextKeyUsingGroup, call.target.group)
+		common.SetContextKey(c, constant.ContextKeyModelDetectionSample, true)
+		common.SetContextKey(c, constant.ContextKeyModelDetectionTarget, call.target.mapped)
+		common.SetContextKey(c, constant.ContextKeyModelDetectionPrompt, call.prompt)
+		common.SetContextKey(c, constant.ContextKeyModelDetectionStream, call.stream)
+		if apiErr := middleware.SetupContextForDetectionChannel(c, call.target.channel, call.target.model, call.target.key, call.target.keyIndex); apiErr != nil {
+			c.AbortWithStatusJSON(http.StatusBadGateway, gin.H{"error": detectionRejected})
+			return
+		}
+	}, middleware.ModelRequestRateLimit(), func(c *gin.Context) {
+		Relay(c, types.RelayFormatOpenAI)
+		status, _ := common.GetContextKeyType[*relaycommon.StreamStatus](c, constant.ContextKeyResponseStreamStatus)
+		call := c.Request.Context().Value(modelDetectionSampleKey{}).(*modelDetectionSampleCall)
+		call.writer.outcome = status.OutcomeSnapshot()
+	})
+	return engine
+})
+
+type modelDetectionResponseWriter struct {
+	responsesWSResponseWriter
+	options                   detectionSampleOptions
+	pending                   string
+	reply                     strings.Builder
+	terminal, invalid, enough bool
+	budgetCut                 bool
+	outcome                   relaycommon.StreamOutcome
+}
+
+func (w *modelDetectionResponseWriter) Write(data []byte) (int, error) {
+	if !w.options.stream || w.status >= 400 || !strings.HasPrefix(w.header.Get("Content-Type"), "text/event-stream") {
+		if len(data) > (2<<20)-w.body.Len() {
+			return 0, errors.New("detection response exceeds capture limit")
+		}
+		return w.responsesWSResponseWriter.Write(data)
+	}
+	w.WriteHeader(http.StatusOK)
+	if len(data) > (256<<10)-len(w.pending) {
+		w.invalid = true
+		return 0, errors.New("detection stream frame too large")
+	}
+	w.pending += string(data)
+	for {
+		frame, rest, found := strings.Cut(w.pending, "\n\n")
+		if !found {
+			break
+		}
+		w.pending = rest
+		w.consumeFrame(frame)
+	}
+	return len(data), nil
+}
+
+func (w *modelDetectionResponseWriter) consumeFrame(frame string) {
+	data, ok := strings.CutPrefix(frame, "data:")
+	if !ok || w.invalid {
+		return
+	}
+	data = strings.TrimSpace(data)
+	if data == "[DONE]" {
+		return
+	}
+	var chunk struct {
+		Choices []dto.ChatCompletionsStreamResponseChoice `json:"choices"`
+		Error   *types.OpenAIError                        `json:"error"`
+	}
+	if common.UnmarshalJsonStr(data, &chunk) != nil || chunk.Error != nil || len(chunk.Choices) > 1 {
+		w.invalid = true
+		return
+	}
+	if len(chunk.Choices) == 0 {
+		return
+	}
+	choice := chunk.Choices[0]
+	text := choice.Delta.GetContentString()
+	if choice.Index != 0 || len(choice.Delta.ToolCalls) != 0 || (choice.Delta.Role != "" && choice.Delta.Role != "assistant") || (w.terminal && text != "") {
+		w.invalid = true
+		return
+	}
+	if text != "" && !w.enough {
+		if len(text) > detectionTextLimit-w.reply.Len() {
+			w.invalid = true
+			return
+		}
+		w.reply.WriteString(text)
+		reply := w.reply.String()
+		parsed := len(lmfpd.ParseNumbers(reply))
+		if w.options.relaxed && parsed >= w.options.expected {
+			var cut bool
+			reply, cut = capDetectionReply(reply, w.options.expected, false)
+			if cut {
+				w.reply.Reset()
+				w.reply.WriteString(reply)
+				parsed, w.enough = w.options.expected, true
+			}
+		}
+		if w.options.update != nil {
+			w.options.update(reply, parsed)
+		}
+	}
+	if choice.FinishReason != nil && *choice.FinishReason != "" {
+		w.terminal = *choice.FinishReason == "stop"
+		w.budgetCut = *choice.FinishReason == "length"
+	}
+}
+
+// A digit run split across frames only counts after its delimiter arrives.
+// ParseNumbers' longest run can only grow at these boundaries.
+func capDetectionReply(text string, expected int, finished bool) (string, bool) {
+	if expected <= 0 {
+		return text, false
+	}
+	digit := func(b byte) bool { return b >= '0' && b <= '9' }
+	var ends []int
+	for i := 1; i < len(text); i++ {
+		if digit(text[i-1]) && !digit(text[i]) {
+			ends = append(ends, i)
+		}
+	}
+	if finished && len(text) > 0 && digit(text[len(text)-1]) {
+		ends = append(ends, len(text))
+	}
+	at := sort.Search(len(ends), func(i int) bool { return len(lmfpd.ParseNumbers(text[:ends[i]])) >= expected })
+	if at == len(ends) {
+		return text, false
+	}
+	return text[:ends[at]], true
+}
+
+func (w *modelDetectionResponseWriter) Flush() { w.WriteHeader(http.StatusOK) }
+
+func runModelDetectionSample(ctx context.Context, user *model.UserBase, target *modelDetectionTarget, prompt string, options detectionSampleOptions) modelDetectionSampleResult {
+	writer := &modelDetectionResponseWriter{responsesWSResponseWriter: responsesWSResponseWriter{header: make(http.Header)}, options: options}
+	call := &modelDetectionSampleCall{writer: writer, user: user, target: target, prompt: prompt, stream: options.stream}
+	requestBody := dto.GeneralOpenAIRequest{
+		Model:     target.model,
+		Messages:  []dto.Message{{Role: "user", Content: prompt}},
+		MaxTokens: common.GetPointer(relay.ModelDetectionMaxTokens),
+		Stream:    common.GetPointer(options.stream),
+	}
+	if options.stream {
+		requestBody.StreamOptions = &dto.StreamOptions{IncludeUsage: true}
+	}
+	body, err := common.Marshal(requestBody)
+	if err != nil {
+		return modelDetectionSampleResult{failure: detectionRejected}
+	}
+	request, err := http.NewRequestWithContext(context.WithValue(ctx, modelDetectionSampleKey{}, call), http.MethodPost, "/v1/chat/completions", bytes.NewReader(body))
+	if err != nil {
+		return modelDetectionSampleResult{failure: detectionRejected}
+	}
+	request.Header.Set("Content-Type", "application/json")
+	modelDetectionSampleEngine().ServeHTTP(writer, request)
+	result := modelDetectionSampleResult{reply: writer.reply.String()}
+	switch {
+	case errors.Is(ctx.Err(), context.DeadlineExceeded):
+		result.failure = detectionTimeout
+		if result.reply != "" {
+			result.failure = detectionBudgetCut
+		}
+	case ctx.Err() != nil:
+		result.failure = detectionStopped
+	case writer.status == http.StatusTooManyRequests:
+		result.failure = detectionRateLimited
+	case writer.status != http.StatusOK:
+		var envelope struct {
+			Error string `json:"error"`
+		}
+		_ = common.Unmarshal(writer.body.Bytes(), &envelope)
+		switch envelope.Error {
+		case detectionNoQuota, detectionRejected:
+			result.failure = envelope.Error
+		default:
+			result.failure = detectionUpstreamError
+		}
+	default:
+		if options.stream {
+			normalEnd := writer.outcome.EndReason == relaycommon.StreamEndReasonDone || writer.outcome.EndReason == relaycommon.StreamEndReasonEOF
+			if writer.budgetCut && !writer.enough {
+				result.failure = detectionBudgetCut
+			} else if writer.invalid || writer.outcome.HasErrors || writer.outcome.Response == relaycommon.ResponseOutcomeFailed || !normalEnd || (!writer.terminal && !writer.enough) || strings.TrimSpace(result.reply) == "" {
+				result.failure = detectionIncomplete
+			}
+		} else {
+			result.reply = completeModelDetectionReply(writer.body.Bytes())
+			if result.reply == "" || len(result.reply) > detectionTextLimit {
+				var response dto.OpenAITextResponse
+				result = modelDetectionSampleResult{failure: detectionIncomplete}
+				if common.Unmarshal(writer.body.Bytes(), &response) == nil && len(response.Choices) == 1 && response.Choices[0].FinishReason == "length" {
+					result.failure = detectionBudgetCut
+				}
+			}
+		}
+		if result.failure == "" && options.relaxed && !writer.enough {
+			result.reply, _ = capDetectionReply(result.reply, options.expected, true)
+		}
+	}
+	return result
+}
+
+func completeModelDetectionReply(body []byte) string {
+	var response dto.OpenAITextResponse
+	if common.Unmarshal(body, &response) != nil || response.Error != nil || len(response.Choices) != 1 {
+		return ""
+	}
+	choice := response.Choices[0]
+	if choice.FinishReason != "stop" || choice.Message.Role != "assistant" || len(choice.Message.ParseToolCalls()) != 0 {
+		return ""
+	}
+	text, _ := choice.Message.Content.(string)
+	if strings.TrimSpace(text) == "" {
+		return ""
+	}
+	return text
+}

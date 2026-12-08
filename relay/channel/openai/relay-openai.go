@@ -110,6 +110,8 @@ func OaiStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http.Re
 
 	defer service.CloseResponseBodyGracefully(resp)
 
+	detection := common.GetContextKeyBool(c, constant.ContextKeyModelDetectionSample)
+	thinkToContent := info.ChannelSetting.ThinkingToContent && !detection
 	model := info.UpstreamModelName
 	var responseId string
 	var createAt int64 = 0
@@ -124,10 +126,18 @@ func OaiStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http.Re
 	var streamFunctionCallNames []string
 
 	helper.StreamScannerHandler(c, resp, info, func(data string, sr *helper.StreamResult) {
-		if lastStreamData != "" {
-			if err := HandleStreamFormat(c, info, lastStreamData, info.ChannelSetting.ForceFormat, info.ChannelSetting.ThinkingToContent); err != nil {
-				common.SysLog(common.LogText("error handling stream format: %s", err.Error()))
-				sr.Error(err)
+		frame := lastStreamData
+		if detection {
+			frame = data
+		}
+		if frame != "" {
+			if err := HandleStreamFormat(c, info, frame, info.ChannelSetting.ForceFormat, thinkToContent); err != nil {
+				if detection {
+					sr.Error(fmt.Errorf("invalid detection response format"))
+				} else {
+					common.SysLog(common.LogText("error handling stream format: %s", err.Error()))
+					sr.Error(err)
+				}
 			}
 		}
 		if len(data) > 0 {
@@ -138,19 +148,30 @@ func OaiStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http.Re
 			lastStreamData = data
 			observeStreamChoices(info, data, seenStreamToolCalls, &streamFunctionCallNames)
 			if err := processTokenData(info, data, &responseTextBuilder, &toolCount); err != nil {
-				logger.LogError(c, common.LogText("error processing stream token data: %s", err.Error()))
-				sr.Error(err)
+				if detection {
+					sr.Error(fmt.Errorf("invalid detection response data"))
+				} else {
+					logger.LogError(c, common.LogText("error processing stream token data: %s", err.Error()))
+					sr.Error(err)
+				}
 			}
 		}
 	}, helper.WithFirstResponsePredicate(hasOpenAIStreamOutput))
 
 	info.StreamStatus.RequireTerminal()
+	if detection {
+		common.SetContextKey(c, constant.ContextKeyResponseStreamStatus, info.StreamStatus)
+	}
 
 	// 处理最后的响应
 	shouldSendLastResp := true
 	if err := handleLastResponse(lastStreamData, &responseId, &createAt, &systemFingerprint, &model, &usage,
 		&containStreamUsage, info, &shouldSendLastResp); err != nil {
-		logger.LogError(c, common.LogText("error handling last response: %s, lastStreamData: [%s]", err.Error(), lastStreamData))
+		if detection {
+			info.StreamStatus.RecordError("invalid detection response")
+		} else {
+			logger.LogError(c, common.LogText("error handling last response: %s, lastStreamData: [%s]", err.Error(), lastStreamData))
+		}
 	}
 
 	// 部分兼容网关把完整的累计usage附在倒数第二个事件上，随后发送一个空的最后事件。
@@ -176,7 +197,7 @@ func OaiStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http.Re
 		}
 	}
 
-	if info.RelayFormat == types.RelayFormatOpenAI {
+	if info.RelayFormat == types.RelayFormatOpenAI && !detection {
 		if shouldSendLastResp {
 			_ = sendStreamData(c, info, lastStreamData, info.ChannelSetting.ForceFormat, info.ChannelSetting.ThinkingToContent)
 		}
@@ -254,11 +275,22 @@ func OpenaiHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http.Respo
 	defer service.CloseResponseBodyGracefully(resp)
 
 	var simpleResponse dto.OpenAITextResponse
-	responseBody, err := io.ReadAll(resp.Body)
+	detection := common.GetContextKeyBool(c, constant.ContextKeyModelDetectionSample)
+	const detectionResponseLimit = 1 << 20
+	var body io.Reader = resp.Body
+	if detection {
+		body = io.LimitReader(body, detectionResponseLimit+1)
+	}
+	responseBody, err := io.ReadAll(body)
 	if err != nil {
 		return nil, types.NewOpenAIError(err, types.ErrorCodeReadResponseBodyFailed, http.StatusInternalServerError)
 	}
-	logger.LogDebug(c, "upstream response body: %s", responseBody)
+	if detection && len(responseBody) > detectionResponseLimit {
+		return nil, types.NewOpenAIError(fmt.Errorf("detection response exceeds body limit"), types.ErrorCodeBadResponseBody, http.StatusBadGateway)
+	}
+	if !detection {
+		logger.LogDebug(c, "upstream response body: %s", responseBody)
+	}
 	// Unmarshal to simpleResponse
 	if info.ChannelType == constant.ChannelTypeOpenRouter && info.ChannelOtherSettings.IsOpenRouterEnterprise() {
 		// 尝试解析为 openrouter enterprise
@@ -284,7 +316,9 @@ func OpenaiHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http.Respo
 		return nil, types.WithOpenAIError(*oaiError, resp.StatusCode)
 	}
 
-	info.ObserveResponseModel(simpleResponse.Model)
+	if !detection {
+		info.ObserveResponseModel(simpleResponse.Model)
+	}
 	for _, choice := range simpleResponse.Choices {
 		if choice.FinishReason == constant.FinishReasonContentFilter {
 			info.PerformanceBusinessRejection = true

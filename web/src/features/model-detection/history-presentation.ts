@@ -1,0 +1,147 @@
+import type { TFunction } from 'i18next'
+
+import type { DetectionExecution, DetectionRound } from './history-api'
+
+export function executionLabel(t: TFunction, state: DetectionExecution) {
+  switch (state) {
+    case 'running':
+      return t('Running')
+    case 'completed':
+      return t('Completed')
+    case 'failed':
+      return t('Failed')
+    case 'cancelled':
+      return t('Cancelled')
+    case 'interrupted':
+      return t('Interrupted')
+  }
+}
+
+export function resultLabel(t: TFunction, round: DetectionRound) {
+  switch (round.result) {
+    case 'rendered':
+      return t('Rendered')
+    case 'html':
+      return undefined
+    case 'render_failed':
+      return t('Rendering failed')
+    case 'scored':
+      return t('Scored')
+    case 'partial':
+      return t('Partial ranking')
+    case 'awaiting_verification':
+      return t('Awaiting verification')
+    case 'verification_expired':
+      return t('Verification expired')
+    default:
+      return round.result && round.execution === 'completed'
+        ? t('No ranking')
+        : undefined
+  }
+}
+
+export function presetLabel(t: TFunction, id: string) {
+  switch (id) {
+    case 'flamingo-bike':
+      return t('Flamingos on a tandem bicycle')
+    case 'solar-eclipse':
+      return t('Solar eclipse')
+    case 'metro-transfer':
+      return t('Two-line metro transfer')
+    case 'gear-train':
+      return t('Three-gear drive')
+    case 'lighthouse':
+      return t('Coastal lighthouse')
+    case 'geometric-garden':
+      return t('Geometric garden')
+    case 'orbital-station':
+      return t('Orbital station')
+    default:
+      return id
+  }
+}
+
+export function drawingCheckLabel(t: TFunction, rule: string) {
+  switch (rule) {
+    case 'flamingo_pair':
+      return t('One large and one small flamingo')
+    case 'tandem_bike':
+      return t('Both ride the same tandem bicycle')
+    case 'wheel_rotation':
+      return t('Wheels keep turning')
+    case 'moon_direction':
+      return t('Moon moves from left to right')
+    case 'occlusion':
+      return t('Moon passes in front of the Sun')
+    case 'eclipse_phases':
+      return t('Partial, total and ending phases appear in order')
+    case 'track_following':
+      return t('Trains follow their respective tracks')
+    case 'station_stop':
+      return t('Both trains stop at the transfer station')
+    case 'departure_order':
+      return t('Departure order matches arrival order')
+    case 'tooth_counts':
+      return t('Gears have 8, 16 and 24 teeth')
+    case 'opposite_rotation':
+      return t('Adjacent gears rotate in opposite directions')
+    case 'speed_ratio':
+      return t('Rotation speed ratio is 6:3:2')
+    case 'seamless_loop':
+      return t('The animation loops seamlessly')
+    default:
+      return rule
+  }
+}
+
+export function roundTone(round: DetectionRound) {
+  if (round.execution === 'running') return 'info'
+  if (
+    round.execution === 'failed' ||
+    round.execution === 'interrupted' ||
+    round.result === 'render_failed'
+  ) {
+    return 'danger'
+  }
+  if (round.result === 'partial' || round.result === 'awaiting_verification') {
+    return 'warning'
+  }
+  if (round.has_report || round.has_artwork) return 'success'
+  return 'neutral'
+}
+
+export function roundTime(seconds: number, locale: string | undefined) {
+  return new Intl.DateTimeFormat(locale, {
+    dateStyle: 'medium',
+    timeStyle: 'short',
+  }).format(seconds * 1000)
+}
+
+export function failureLabel(t: TFunction, code: string) {
+  switch (code) {
+    case 'invalid_svg':
+      return t('The response did not meet the SVG rules.')
+    case 'raster_failed':
+      return t('The renderer could not produce a preview.')
+    case 'no_visible_motion':
+      return t('No visible SVG animation was found.')
+    case 'target_unavailable':
+      return t('The selected target is no longer available.')
+    case 'insufficient_quota':
+      return t('Insufficient quota')
+    case 'sample_timeout':
+      return t('The sample did not finish.')
+    case 'upstream_failed':
+      return t('The request failed.')
+    case 'request_rejected':
+      return t('The request was blocked or incompatible with detection.')
+    case 'incomplete_reply':
+      return t('The model did not return a complete text reply.')
+    case 'budget_truncated':
+      return t('Response reached the sampling budget.')
+    case 'rate_limited':
+      return t('Rate limit exceeded')
+    default:
+      return t('Detection failed')
+  }
+}

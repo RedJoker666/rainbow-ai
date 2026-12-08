@@ -84,6 +84,7 @@ interface GroupOption {
 }
 
 interface ModelSelectorProps {
+  ariaLabel?: string
   selectedModel: string
   models: ModelOption[]
   onModelChange: (value: string) => void
@@ -92,6 +93,7 @@ interface ModelSelectorProps {
 }
 
 interface GroupSelectorProps {
+  ariaLabel?: string
   selectedGroup: string
   groups: GroupOption[]
   onGroupChange: (value: string) => void
@@ -176,7 +178,14 @@ GroupTriggerButton.displayName = 'GroupTriggerButton'
  * Styled following Scira's form-component design patterns
  */
 export const ModelSelector: React.FC<ModelSelectorProps> = React.memo(
-  ({ selectedModel, models, onModelChange, className, disabled = false }) => {
+  ({
+    selectedModel,
+    models,
+    onModelChange,
+    className,
+    disabled = false,
+    ariaLabel,
+  }) => {
     const { t } = useTranslation()
     const [open, setOpen] = useState(false)
     const [searchQuery, setSearchQuery] = useState('')
@@ -324,6 +333,7 @@ export const ModelSelector: React.FC<ModelSelectorProps> = React.memo(
             currentLabel={currentModel?.label || t('Model')}
             triggerClassName={className}
             isDisabled={disabled}
+            aria-label={ariaLabel}
             aria-expanded={open}
           />
         </DrawerTrigger>
@@ -341,11 +351,13 @@ export const ModelSelector: React.FC<ModelSelectorProps> = React.memo(
     ) : (
       <Popover open={open} onOpenChange={setOpen}>
         <PopoverTrigger
+          disabled={disabled}
           render={
             <ModelTriggerButton
               currentLabel={currentModel?.label || t('Model')}
               triggerClassName={className}
               isDisabled={disabled}
+              aria-label={ariaLabel}
               aria-expanded={open}
             />
           }
@@ -371,7 +383,14 @@ ModelSelector.displayName = 'ModelSelector'
  * Styled following Scira's form-component design patterns
  */
 export const GroupSelector: React.FC<GroupSelectorProps> = React.memo(
-  ({ selectedGroup, groups, onGroupChange, className, disabled = false }) => {
+  ({
+    selectedGroup,
+    groups,
+    onGroupChange,
+    className,
+    disabled = false,
+    ariaLabel,
+  }) => {
     const { t } = useTranslation()
     const [open, setOpen] = useState(false)
     const isMobile = useIsMobile()
@@ -466,6 +485,7 @@ export const GroupSelector: React.FC<GroupSelectorProps> = React.memo(
             currentLabel={currentGroup?.label || t('Group')}
             triggerClassName={className}
             isDisabled={disabled}
+            aria-label={ariaLabel}
             aria-expanded={open}
           />
         </DrawerTrigger>
@@ -517,11 +537,13 @@ export const GroupSelector: React.FC<GroupSelectorProps> = React.memo(
     ) : (
       <Popover open={open} onOpenChange={setOpen}>
         <PopoverTrigger
+          disabled={disabled}
           render={
             <GroupTriggerButton
               currentLabel={currentGroup?.label || t('Group')}
               triggerClassName={className}
               isDisabled={disabled}
+              aria-label={ariaLabel}
               aria-expanded={open}
             />
           }

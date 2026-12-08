@@ -914,6 +914,42 @@ func TestReportSuccess(t *testing.T) {
 	assert.Empty(t, received)
 }
 
+func TestDetectionKeepsRequestChecksWithoutReporting(t *testing.T) {
+	server, received := newService(t)
+	setupPlugins(t, `[]`)
+	registerNetPlugin(t)
+	setInstances(t, `[
+		{"id":"patch","name":"Patch","plugin":"rp-stages","enabled":true,"global":true,"config":{"effects":{"ingress":[{"type":"json.patch","ops":[{"op":"add","path":"/store","value":false}]}]}}},
+		{"id":"sink","name":"Sink","plugin":"rp-net","enabled":true,"config":{"url":"`+server.URL+`/report"}}
+	]`)
+	c, recorder := reportContext(t, `{"model":"gpt","messages":[{"role":"user","content":"private sample"}]}`, time.Now())
+	common.SetContextKey(c, constant.ContextKeyModelDetectionSample, true)
+	steps, record, apiErr := Ingress(c, types.RelayFormatOpenAI)
+	require.Nil(t, apiErr)
+	storage, err := common.GetBodyStorage(c)
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = storage.Close() })
+	body, err := storage.Bytes()
+	require.NoError(t, err)
+	assert.True(t, gjson.GetBytes(body, "store").Exists())
+	assert.False(t, gjson.GetBytes(body, "store").Bool())
+	info := newInfo("sink")
+	info.SetRequestPluginIngress(steps, record)
+	common.SetContextKey(c, constant.ContextKeyChannelSetting, dto.ChannelSettings{RequestPlugins: []string{"sink"}})
+	Reply(c, types.RelayFormatOpenAI, info)()
+	c.JSON(http.StatusOK, gin.H{"reply": "private answer"})
+	Report(c, types.RelayFormatOpenAI, info, nil, nil)
+	assert.JSONEq(t, `{"reply":"private answer"}`, recorder.Body.String())
+	assert.Empty(t, received)
+
+	setInstances(t, `[{"id":"block","name":"Block","plugin":"rp-stages","enabled":true,"global":true,"config":{"reject":"ingress"}}]`)
+	blocked := newContext(`{"model":"gpt"}`, "default")
+	common.SetContextKey(blocked, constant.ContextKeyModelDetectionSample, true)
+	_, _, apiErr = Ingress(blocked, types.RelayFormatOpenAI)
+	require.NotNil(t, apiErr)
+	assert.Equal(t, types.ErrorCodeRequestRejected, apiErr.GetErrorCode())
+}
+
 // The record carries the error the client received, SSE events, and what a
 // capture past 1 MiB keeps.
 func TestReportResponses(t *testing.T) {

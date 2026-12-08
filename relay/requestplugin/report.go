@@ -106,7 +106,7 @@ func (w *responseCapture) Unwrap() http.ResponseWriter {
 // the channel selection settled. A capture already started stays. On a
 // Responses WebSocket the capture keeps the events the session sends.
 func (p *Plan) capture(c *gin.Context, group, model string, channelType int, bound []string) {
-	if !p.reports || p.response != nil || len(p.scope(jsplugin.ReportHook, group, model, channelType, bound)) == 0 {
+	if common.GetContextKeyBool(c, constant.ContextKeyModelDetectionSample) || !p.reports || p.response != nil || len(p.scope(jsplugin.ReportHook, group, model, channelType, bound)) == 0 {
 		return
 	}
 	if p.socket {

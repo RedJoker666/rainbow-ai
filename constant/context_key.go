@@ -10,6 +10,13 @@ const (
 	ContextKeyOriginalModel    ContextKey = "original_model"
 	ContextKeyRequestStartTime ContextKey = "request_start_time"
 
+	// ModelDetectionSample marks a server-created, pinned Chat Completions sample.
+	// It is never populated from an HTTP header or client input.
+	ContextKeyModelDetectionSample ContextKey = "model_detection_sample"
+	ContextKeyModelDetectionTarget ContextKey = "model_detection_target"
+	ContextKeyModelDetectionPrompt ContextKey = "model_detection_prompt"
+	ContextKeyModelDetectionStream ContextKey = "model_detection_stream"
+
 	/* token related keys */
 	ContextKeyTokenUnlimited         ContextKey = "token_unlimited_quota"
 	ContextKeyTokenKey               ContextKey = "token_key"

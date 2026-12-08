@@ -25,6 +25,7 @@ const (
 	SystemTaskTypeMidjourneyPoll = "midjourney_poll"
 	SystemTaskTypeAsyncTaskPoll  = "async_task_poll"
 	SystemTaskTypeChannelBalance = "channel_balance"
+	SystemTaskTypeModelDetection = "model_detection_poll"
 	SystemTaskTypeCleanup        = "system_task_cleanup"
 
 	systemTaskCleanupBatchSize = 500
@@ -263,6 +264,19 @@ func GetLatestSystemTask(taskType string) (*SystemTask, error) {
 		return nil, err
 	}
 	return &task, nil
+}
+
+// PreviousSystemTaskState finds the latest state recorded by a prior run of this task type.
+func PreviousSystemTaskState(ctx context.Context, task *SystemTask, dest any) error {
+	var previous SystemTask
+	err := DB.WithContext(ctx).Where("type = ? AND id < ? AND state <> ?", task.Type, task.ID, "").Order("id DESC").Take(&previous).Error
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	return previous.DecodeState(dest)
 }
 
 // GetLatestSystemTaskIDs returns the id of the newest row of each type that

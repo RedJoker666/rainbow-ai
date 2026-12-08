@@ -5,6 +5,7 @@ go 1.26.10
 
 require (
 	github.com/Calcium-Ion/go-epay v0.0.6
+	github.com/Ikaleio/dubias/sdk/go v0.2.2
 	github.com/abema/go-mp4 v1.4.1
 	github.com/andybalholm/brotli v1.2.0
 	github.com/anknown/ahocorasick v0.0.0-20190904063843-d75dbd5169c0
@@ -44,6 +45,7 @@ require (
 	github.com/shopspring/decimal v1.4.0
 	github.com/stretchr/testify v1.12.1
 	github.com/stripe/stripe-go/v81 v81.4.0
+	github.com/tetratelabs/wazero v1.10.1
 	github.com/tcolgate/mp3 v0.0.0-20170426193717-e79c5a46d300
 	github.com/thanhpk/randstr v1.0.6
 	github.com/tidwall/gjson v1.19.0

@@ -1,0 +1,498 @@
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
+import { act, render, screen, within } from '@testing-library/react'
+import userEvent from '@testing-library/user-event'
+import i18next from 'i18next'
+import { useState } from 'react'
+import { afterEach, expect, it, vi } from 'vitest'
+
+import zh from '@/i18n/locales/zh.json'
+import { api } from '@/lib/http-client'
+import { ROLE } from '@/lib/roles'
+import { useAuthStore } from '@/stores/auth-store'
+
+import { DetectionDashboard } from '../dashboard'
+import type { DashboardSearch } from '../dashboard-search'
+
+const artwork = {
+  id: '1'.repeat(32),
+  kind: 'drawing',
+  group: 'default',
+  model: 'drawing-model',
+  created_at: 1761111100,
+  ended_at: 1761111105,
+  execution: 'completed',
+  result: 'rendered',
+  preset_id: 'lighthouse',
+  preset_version: '1',
+  has_report: false,
+  has_artwork: true,
+}
+const failed = {
+  ...artwork,
+  id: '2'.repeat(32),
+  execution: 'failed',
+  result: '',
+  has_artwork: false,
+}
+
+function renderDashboard(initial: DashboardSearch = {}) {
+  const client = new QueryClient({
+    defaultOptions: { queries: { retry: false } },
+  })
+  function Harness() {
+    const [search, setSearch] = useState(initial)
+    return (
+      <DetectionDashboard
+        search={search}
+        onSearch={(patch) =>
+          setSearch((previous) => ({ ...previous, ...patch }))
+        }
+      />
+    )
+  }
+  return render(
+    <QueryClientProvider client={client}>
+      <Harness />
+    </QueryClientProvider>
+  )
+}
+
+afterEach(() => {
+  useAuthStore.getState().auth.setUser(null)
+  vi.restoreAllMocks()
+})
+
+it('shows settings only for administrators and filters the model table by pricing group', async () => {
+  const user = userEvent.setup()
+  const settings = {
+    display: [],
+    poll: [],
+    enabled: false,
+    interval_minutes: 10,
+  }
+  const read = vi.spyOn(api, 'get').mockImplementation(async (path) => ({
+    data: {
+      success: true,
+      data:
+        path === '/api/option/model-detection'
+          ? {
+              settings,
+              targets: [
+                { group: 'default', model: 'alpha' },
+                { group: 'premium', model: 'beta' },
+              ],
+            }
+          : { items: [], next: '', since: 0, until: 0 },
+    },
+  }))
+  const save = vi
+    .spyOn(api, 'put')
+    .mockResolvedValue({ data: { success: true, data: settings } })
+  const ordinary = { id: 1, username: 'tester', role: ROLE.USER }
+  useAuthStore.getState().auth.setUser(ordinary)
+  renderDashboard()
+  expect(
+    screen.queryByRole('button', { name: 'Detection dashboard settings' })
+  ).not.toBeInTheDocument()
+  expect(read).not.toHaveBeenCalledWith(
+    '/api/option/model-detection',
+    expect.anything()
+  )
+  useAuthStore.getState().auth.setUser({ ...ordinary, role: ROLE.ADMIN })
+  await user.click(
+    await screen.findByRole('button', { name: 'Detection dashboard settings' })
+  )
+  const dialog = await screen.findByRole('dialog', {
+    name: 'Detection dashboard settings',
+  })
+  expect(await within(dialog).findByText('alpha')).toBeVisible()
+  expect(within(dialog).getByText('beta')).toBeVisible()
+  expect(within(dialog).getAllByRole('spinbutton')).toHaveLength(1)
+  await user.click(
+    within(dialog).getByRole('combobox', { name: 'Filter by pricing group' })
+  )
+  await user.click(screen.getByRole('option', { name: 'premium' }))
+  expect(within(dialog).queryByText('alpha')).not.toBeInTheDocument()
+  await user.click(
+    within(dialog).getByRole('checkbox', { name: 'Display premium / beta' })
+  )
+  await user.click(within(dialog).getByRole('button', { name: 'Save changes' }))
+  expect(save).toHaveBeenCalledWith(
+    '/api/option/model-detection',
+    { ...settings, display: [{ group: 'premium', model: 'beta' }] },
+    expect.anything()
+  )
+})
+
+it('opens all detections by default and keeps the latest artwork accessible after a failed round', async () => {
+  const user = userEvent.setup()
+  vi.spyOn(api, 'get').mockImplementation(async (path) => {
+    if (path.endsWith('/overview')) {
+      return {
+        data: {
+          success: true,
+          data: {
+            items: [
+              {
+                group: artwork.group,
+                model: artwork.model,
+                fingerprint: [],
+                drawing: [artwork, failed],
+                latest: failed,
+                latest_report: null,
+                latest_artwork: artwork,
+                stats: { fingerprint: 0, drawing: 2, total: 2, failed: 1 },
+              },
+            ],
+            next: '',
+            since: artwork.created_at - 86400,
+            until: artwork.ended_at,
+          },
+        },
+      }
+    }
+    if (path.endsWith('/artwork')) {
+      return { data: new Blob(['png'], { type: 'image/png' }) }
+    }
+    if (path.endsWith(artwork.id)) {
+      return {
+        data: {
+          success: true,
+          data: {
+            round: artwork,
+            snapshot: {
+              elapsed_ms: 1250,
+              checks: [{ rule: 'svg_allowlist', passed: true }],
+            },
+          },
+        },
+      }
+    }
+    throw new Error(path)
+  })
+  vi.spyOn(URL, 'createObjectURL').mockReturnValue('blob:artwork')
+  vi.spyOn(URL, 'revokeObjectURL').mockImplementation(() => {})
+  renderDashboard()
+  expect(screen.getByRole('tab', { name: 'All detections' })).toHaveAttribute(
+    'aria-selected',
+    'true'
+  )
+  const lane = await screen.findByRole('group', { name: 'Drawing detection' })
+  expect(within(lane).getAllByRole('button')).toHaveLength(2)
+  const trigger = screen.getByRole('button', { name: /Latest artwork/ })
+  trigger.focus()
+  await user.keyboard('{Enter}')
+  const dialog = await screen.findByRole('dialog', { name: artwork.model })
+  expect(
+    await within(dialog).findByRole('img', { name: 'Detection artwork' })
+  ).toHaveAttribute('src', 'blob:artwork')
+  expect(
+    within(dialog).getByText(/Coastal lighthouse.*Version 1/)
+  ).toBeVisible()
+  expect(within(dialog).getByText(/Elapsed time.*1.25/)).toBeVisible()
+  expect(
+    within(dialog).getByRole('list', { name: 'Drawing checks' })
+  ).toHaveTextContent('Allowed SVG elements and attributes')
+  await user.keyboard('{Escape}')
+  expect(trigger).toHaveFocus()
+})
+
+it('keeps the timeline position after opening a point and shows an empty state for unmatched filters', async () => {
+  const user = userEvent.setup()
+  const rounds = Array.from({ length: 48 }, (_, index) => ({
+    ...artwork,
+    id: (index + 1).toString(16).padStart(32, '0'),
+    created_at: artwork.created_at + index,
+    result: '',
+    has_artwork: false,
+  }))
+  vi.spyOn(api, 'get').mockImplementation(async (path, config) => {
+    if (path.endsWith('/overview')) {
+      const params = config?.params as { group?: string } | undefined
+      return {
+        data: {
+          success: true,
+          data: {
+            items: params?.group
+              ? []
+              : [
+                  {
+                    group: artwork.group,
+                    model: artwork.model,
+                    fingerprint: [],
+                    drawing: rounds,
+                    latest: rounds.at(-1),
+                    latest_report: null,
+                    latest_artwork: null,
+                    stats: {
+                      fingerprint: 0,
+                      drawing: 48,
+                      total: 48,
+                      failed: 0,
+                    },
+                  },
+                ],
+            next: '',
+            since: artwork.created_at - 86400,
+            groups: [
+              {
+                group: 'default',
+                models: 1,
+                fingerprint: 0,
+                drawing: 48,
+                total: 48,
+                completed: 47,
+                failed: 1,
+              },
+              {
+                group: 'other',
+                models: 2,
+                fingerprint: 0,
+                drawing: 0,
+                total: 0,
+                completed: 0,
+                failed: 0,
+              },
+              {
+                group: 'third',
+                models: 1,
+                fingerprint: 2,
+                drawing: 0,
+                total: 2,
+                completed: 1,
+                failed: 1,
+              },
+            ],
+            rankings: [
+              {
+                id: '4'.repeat(32),
+                group: 'default',
+                model: 'ranked-model',
+                candidate: 'Reference A',
+                probability: 0.984,
+                used: 3,
+                created_at: artwork.created_at,
+                latest_execution: 'failed',
+                latest_at: artwork.ended_at,
+              },
+              {
+                id: '5'.repeat(32),
+                group: 'third',
+                model: 'partial-model',
+                candidate: 'Reference B',
+                probability: null,
+                used: 2,
+                created_at: artwork.created_at,
+              },
+            ],
+            polling: 'enabled',
+            interval_minutes: 15,
+            until: artwork.ended_at,
+          },
+        },
+      }
+    }
+    return {
+      data: { success: true, data: { round: rounds.at(-1), snapshot: {} } },
+    }
+  })
+  renderDashboard()
+  const lane = await screen.findByRole('group', { name: 'Drawing detection' })
+  const buttons = within(lane).getAllByRole('button')
+  expect(buttons).toHaveLength(48)
+  const last = buttons[47]
+  const scroller = last.parentElement?.parentElement
+  expect(scroller).toHaveClass('overflow-x-auto')
+  if (!scroller) throw new Error('Timeline scroller is missing')
+  scroller.scrollLeft = 160
+  last.focus()
+  await user.keyboard('{Enter}')
+  expect(
+    await screen.findByRole('dialog', { name: artwork.model })
+  ).toBeVisible()
+  await user.keyboard('{Escape}')
+  expect(last).toHaveFocus()
+  expect(scroller.scrollLeft).toBe(160)
+  const groups = screen.getByRole('navigation', { name: 'Model groups' })
+  expect(
+    groups.compareDocumentPosition(lane) & Node.DOCUMENT_POSITION_FOLLOWING
+  ).toBeTruthy()
+  const allGroups = within(groups).getByRole('button', {
+    name: /All model groups/,
+  })
+  expect(allGroups).toHaveAttribute('aria-pressed', 'true')
+  const ranked = screen.getByRole('button', { name: /ranked-model/ })
+  expect(ranked).toHaveTextContent('98.4%')
+  expect(ranked).toHaveTextContent('Failed')
+  expect(
+    screen.getByRole('button', { name: /partial-model/ })
+  ).toHaveTextContent('Usable samples 2')
+  expect(screen.queryByText('Completion rate')).not.toBeInTheDocument()
+  expect(
+    screen.queryByRole('textbox', { name: 'Filter by group' })
+  ).not.toBeInTheDocument()
+  expect(screen.getByText('Polling enabled')).toBeVisible()
+  await user.click(within(groups).getByRole('button', { name: /other/ }))
+  expect(within(groups).getByRole('button', { name: /other/ })).toHaveAttribute(
+    'aria-pressed',
+    'true'
+  )
+  expect(await screen.findByText('No detection records')).toBeVisible()
+  expect(
+    screen.getByRole('button', { name: 'Open fingerprint detection' })
+  ).toBeVisible()
+})
+
+it('changes the drawing history scope independently of the selected drawing target', async () => {
+  const user = userEvent.setup()
+  useAuthStore
+    .getState()
+    .auth.setUser({ id: 1, username: 'tester', role: ROLE.ADMIN })
+  const read = vi.spyOn(api, 'get').mockImplementation(async (path, config) => {
+    if (path.endsWith(`/${artwork.id}/artwork`)) {
+      return { data: new Blob(['png'], { type: 'image/png' }) }
+    }
+    if (path.endsWith('/history')) {
+      return {
+        data: {
+          success: true,
+          data: {
+            items:
+              (config?.params as { scope?: string } | undefined)?.scope ===
+              'mine'
+                ? []
+                : [artwork],
+            next: '',
+          },
+        },
+      }
+    }
+    if (path.endsWith('/groups')) {
+      return { data: { success: true, data: { default: { ratio: 1 } } } }
+    }
+    if (path.endsWith('/presets')) {
+      return {
+        data: { success: true, data: [{ id: 'lighthouse', version: '1' }] },
+      }
+    }
+    throw new Error(path)
+  })
+  renderDashboard({ tab: 'drawing' })
+  expect(
+    await screen.findByRole('button', { name: /drawing-model/ })
+  ).toBeVisible()
+  expect(
+    screen.getByRole('button', { name: 'Start drawing detection' })
+  ).toBeDisabled()
+  await user.click(
+    screen.getByRole('combobox', { name: 'Filter by drawing prompt' })
+  )
+  await user.click(
+    await screen.findByRole('option', { name: 'Coastal lighthouse' })
+  )
+  await user.click(screen.getByRole('switch', { name: 'Only mine' }))
+  const history = screen.getByRole('region', { name: 'Detection history' })
+  expect(await within(history).findByText('No detection records')).toBeVisible()
+  expect(read).toHaveBeenCalledWith(
+    expect.stringMatching(/\/history$/),
+    expect.objectContaining({
+      params: expect.objectContaining({
+        scope: 'mine',
+        kind: 'drawing',
+        preset: 'lighthouse',
+      }),
+    })
+  )
+})
+
+it('keeps drawing selections localized and displays the completed sample inline', async () => {
+  const user = userEvent.setup()
+  const prompt = '绘制日食。使用 512 × 512 的 SVG。'
+  const preset = {
+    id: 'solar-eclipse',
+    version: '1',
+    prompt: '绘制日食。',
+    request_prompt: prompt,
+  }
+  const round = { ...artwork, preset_id: preset.id }
+  let finish!: () => void
+  const pending = new Promise<void>((resolve) => {
+    finish = resolve
+  })
+  vi.spyOn(api, 'get').mockImplementation(async (path) => {
+    if (path.endsWith('/groups')) {
+      return { data: { success: true, data: { default: { ratio: 1 } } } }
+    }
+    if (path.endsWith('/models')) {
+      return { data: { success: true, data: ['drawing-model'] } }
+    }
+    if (path.endsWith('/presets')) {
+      return { data: { success: true, data: [preset] } }
+    }
+    if (path.endsWith('/history')) {
+      return { data: { success: true, data: { items: [], next: '' } } }
+    }
+    if (path.endsWith('/artwork')) {
+      return { data: new Blob(['gif'], { type: 'image/gif' }) }
+    }
+    return { data: { success: true, data: { round, snapshot: { prompt } } } }
+  })
+  const post = vi.spyOn(api, 'post').mockImplementation(async () => {
+    await pending
+    return { data: { success: true, data: { id: round.id } } }
+  })
+  i18next.addResourceBundle('zh', 'translation', zh.translation)
+  await act(() => i18next.changeLanguage('zh'))
+  try {
+    renderDashboard({ tab: 'drawing' })
+    const title = zh.translation['Solar eclipse']
+    const picker = screen.getByRole('combobox', {
+      name: zh.translation['Drawing prompt'],
+    })
+    await user.click(picker)
+    await user.click(await screen.findByRole('option', { name: title }))
+    expect(picker).toHaveTextContent(title)
+    const filter = screen.getByRole('combobox', {
+      name: zh.translation['Filter by drawing prompt'],
+    })
+    await user.click(filter)
+    await user.click(await screen.findByRole('option', { name: title }))
+    expect(filter).toHaveTextContent(title)
+    expect(await screen.findByText(prompt)).toBeVisible()
+    await user.click(
+      screen.getByRole('combobox', { name: zh.translation.Group })
+    )
+    await user.click(await screen.findByRole('option', { name: 'default' }))
+    await user.click(
+      screen.getByRole('combobox', { name: zh.translation.Model })
+    )
+    await user.click(
+      await screen.findByRole('option', { name: 'drawing-model' })
+    )
+    await user.click(
+      screen.getByRole('button', {
+        name: zh.translation['Start drawing detection'],
+      })
+    )
+    expect(
+      await screen.findByRole('progressbar', {
+        name: zh.translation['Drawing in progress…'],
+      })
+    ).toBeVisible()
+    expect(post).toHaveBeenCalledWith(
+      expect.stringMatching(/drawing\/run$/),
+      { group: 'default', model: 'drawing-model', preset: preset.id },
+      expect.objectContaining({ timeout: 200_000 })
+    )
+    finish()
+    expect(
+      await screen.findByRole('img', {
+        name: zh.translation['Detection artwork'],
+      })
+    ).toBeVisible()
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
+  } finally {
+    finish()
+    await act(() => i18next.changeLanguage('en'))
+  }
+})

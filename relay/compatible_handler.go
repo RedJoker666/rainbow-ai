@@ -23,7 +23,25 @@ import (
 	"github.com/gin-gonic/gin"
 )
 
+const ModelDetectionMaxTokens uint = 4096
+
+// ValidModelDetectionRequest keeps detector probes bounded after configured
+// request mutations. It is also checked on the final outbound JSON.
+func ValidModelDetectionRequest(c *gin.Context, request *dto.GeneralOpenAIRequest) bool {
+	limit := max(lo.FromPtr(request.MaxTokens), lo.FromPtr(request.MaxCompletionTokens))
+	return limit > 0 && limit <= ModelDetectionMaxTokens &&
+		lo.FromPtr(request.Stream) == common.GetContextKeyBool(c, constant.ContextKeyModelDetectionStream) &&
+		lo.FromPtrOr(request.N, 1) == 1 && len(request.Tools) == 0 && len(request.Functions) == 0 &&
+		request.WebSearchOptions == nil && len(request.SearchParameters) == 0 &&
+		len(request.Audio) == 0 && len(request.Modalities) == 0 && len(request.ExtraBody) == 0
+}
+
+func modelDetectionRejected() *types.NewAPIError {
+	return types.NewErrorWithStatusCode(fmt.Errorf("incompatible detection sample"), types.ErrorCodeRequestRejected, http.StatusBadRequest)
+}
+
 func TextHelper(c *gin.Context, info *relaycommon.RelayInfo) (newAPIError *types.NewAPIError) {
+	detection := common.GetContextKeyBool(c, constant.ContextKeyModelDetectionSample)
 	info.InitChannelMeta(c)
 
 	textReq, ok := info.Request.(*dto.GeneralOpenAIRequest)
@@ -75,10 +93,12 @@ func TextHelper(c *gin.Context, info *relaycommon.RelayInfo) (newAPIError *types
 	adaptor.Init(info)
 
 	passThroughGlobal := model_setting.GetGlobalSettings().PassThroughRequestEnabled
-	if info.RelayMode == relayconstant.RelayModeChatCompletions &&
-		!passThroughGlobal &&
-		!info.ChannelSetting.PassThroughBodyEnabled &&
-		service.ShouldChatCompletionsUseResponsesGlobal(info.ChannelId, info.ChannelType, info.OriginModelName) {
+	viaResponses := info.RelayMode == relayconstant.RelayModeChatCompletions && !passThroughGlobal &&
+		!info.ChannelSetting.PassThroughBodyEnabled && service.ShouldChatCompletionsUseResponsesGlobal(info.ChannelId, info.ChannelType, info.OriginModelName)
+	if detection && (info.ChannelType != constant.ChannelTypeOpenAI || passThroughGlobal || info.ChannelSetting.PassThroughBodyEnabled || viaResponses) {
+		return modelDetectionRejected()
+	}
+	if viaResponses {
 		applySystemPromptIfNeeded(c, info, request)
 		usage, newApiErr := textRequestViaResponses(c, info, adaptor, request)
 		if newApiErr != nil {
@@ -148,7 +168,21 @@ func TextHelper(c *gin.Context, info *relaycommon.RelayInfo) (newAPIError *types
 			return newAPIError
 		}
 
-		logger.LogDebug(c, "text request body: %s", jsonData)
+		if detection {
+			var outbound dto.GeneralOpenAIRequest
+			if len(jsonData) > 16<<10 || common.Unmarshal(jsonData, &outbound) != nil ||
+				outbound.Model != common.GetContextKeyString(c, constant.ContextKeyModelDetectionTarget) ||
+				!ValidModelDetectionRequest(c, &outbound) || len(outbound.Messages) != 1 {
+				return modelDetectionRejected()
+			}
+			message := outbound.Messages[0]
+			text, ok := message.Content.(string)
+			if !ok || message.Role != "user" || text != common.GetContextKeyString(c, constant.ContextKeyModelDetectionPrompt) {
+				return modelDetectionRejected()
+			}
+		} else {
+			logger.LogDebug(c, "text request body: %s", jsonData)
+		}
 
 		body, closer, err := relaycommon.NewOutboundJSONBody(jsonData)
 		if err != nil {
@@ -169,13 +203,18 @@ func TextHelper(c *gin.Context, info *relaycommon.RelayInfo) (newAPIError *types
 
 	if resp != nil {
 		httpResp = resp.(*http.Response)
-		info.IsStream = info.IsStream || strings.HasPrefix(httpResp.Header.Get("Content-Type"), "text/event-stream")
+		stream := strings.HasPrefix(httpResp.Header.Get("Content-Type"), "text/event-stream")
 		if httpResp.StatusCode != http.StatusOK {
-			newApiErr := service.RelayErrorHandler(c.Request.Context(), httpResp, false)
+			newApiErr := service.RelayErrorHandler(c.Request.Context(), httpResp, false, detection)
 			// reset status code 重置状态码
 			service.ResetStatusCode(newApiErr, statusCodeMappingStr)
 			return newApiErr
 		}
+		if detection && stream != common.GetContextKeyBool(c, constant.ContextKeyModelDetectionStream) {
+			service.CloseResponseBodyGracefully(httpResp)
+			return types.NewErrorWithStatusCode(fmt.Errorf("unexpected detection response format"), types.ErrorCodeBadResponseBody, http.StatusBadGateway)
+		}
+		info.IsStream = info.IsStream || stream
 	}
 
 	usage, newApiErr := adaptor.DoResponse(c, httpResp, info)

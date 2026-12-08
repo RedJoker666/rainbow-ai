@@ -73,6 +73,7 @@ func geminiRelayHandler(c *gin.Context, info *relaycommon.RelayInfo) *types.NewA
 func Relay(c *gin.Context, relayFormat types.RelayFormat) {
 
 	requestId := c.GetString(common.RequestIdKey)
+	detection := common.GetContextKeyBool(c, constant.ContextKeyModelDetectionSample)
 	//group := common.GetContextKeyString(c, constant.ContextKeyUsingGroup)
 	//originalModel := common.GetContextKeyString(c, constant.ContextKeyOriginalModel)
 
@@ -96,13 +97,19 @@ func Relay(c *gin.Context, relayFormat types.RelayFormat) {
 	// Registered first so that it runs last: the request plugins' report
 	// hooks receive the request once the client has the whole response and
 	// the request has settled.
-	defer func() {
-		requestplugin.Report(c, relayFormat, relayInfo, ingressRecord, newAPIError)
-	}()
+	if !detection {
+		defer func() {
+			requestplugin.Report(c, relayFormat, relayInfo, ingressRecord, newAPIError)
+		}()
+	}
 
 	defer func() {
 		if newAPIError != nil {
 			service.RecordRequestPolicyTermination(c, newAPIError)
+			if detection {
+				c.JSON(http.StatusBadGateway, gin.H{"error": detectionRelayError(newAPIError)})
+				return
+			}
 			logger.LogError(c, common.LogText("relay error: %s", common.LocalLogPreview(newAPIError.Error())))
 			newAPIError.SetMessage(common.MessageWithRequestId(newAPIError.Error(), requestId))
 			upstreamURLs := common.UpstreamAddresses(c)
@@ -141,7 +148,9 @@ func Relay(c *gin.Context, relayFormat types.RelayFormat) {
 		// plugins did.
 		ingress := &relaycommon.RelayInfo{}
 		ingress.SetRequestPluginIngress(ingressSteps, ingressRecord)
-		service.RecordRelayErrorLog(c, 0, newAPIError, ingress)
+		if !detection {
+			service.RecordRelayErrorLog(c, 0, newAPIError, ingress)
+		}
 		return
 	}
 
@@ -161,7 +170,20 @@ func Relay(c *gin.Context, relayFormat types.RelayFormat) {
 		newAPIError = types.NewError(err, types.ErrorCodeGenRelayInfoFailed)
 		return
 	}
-	relayInfo.SetRequestPluginIngress(ingressSteps, ingressRecord)
+	if detection {
+		text, ok := request.(*dto.GeneralOpenAIRequest)
+		if !ok || text.Model != common.GetContextKeyString(c, constant.ContextKeyOriginalModel) || !relay.ValidModelDetectionRequest(c, text) {
+			newAPIError = types.NewErrorWithStatusCode(errors.New("incompatible detection sample"), types.ErrorCodeRequestRejected, http.StatusBadRequest)
+			return
+		}
+		// Use the authenticated user's funding source, not a synthetic API token.
+		relayInfo.IsPlayground = true
+		relayInfo.DisablePing = true
+		// Each concurrent sample must reserve funds before dispatch.
+		relayInfo.ForcePreConsume = true
+	} else {
+		relayInfo.SetRequestPluginIngress(ingressSteps, ingressRecord)
+	}
 
 	defer func() {
 		recovered := recover()
@@ -253,6 +275,9 @@ func Relay(c *gin.Context, relayFormat types.RelayFormat) {
 		newAPIError = service.NormalizeViolationFeeError(newAPIError)
 		relayInfo.LastError = newAPIError
 
+		if detection {
+			break
+		}
 		decision := service.DecideRelayRetry(c, newAPIError, common.RetryTimes-retryParam.GetRetry())
 		service.RecordPolicyFailure(c, channel.Id, newAPIError, decision)
 		processChannelError(c, *types.NewChannelError(channel.Id, channel.Type, channel.Name, channel.ChannelInfo.IsMultiKey, common.GetContextKeyString(c, constant.ContextKeyChannelKey), channel.GetAutoBan()), newAPIError, relayInfo)

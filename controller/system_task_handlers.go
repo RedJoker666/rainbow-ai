@@ -2,6 +2,7 @@ package controller
 
 import (
 	"context"
+	"errors"
 	"time"
 
 	"github.com/QuantumNous/new-api/common"
@@ -23,6 +24,7 @@ func RegisterScheduledSystemTasks() {
 	service.RegisterSystemTaskHandler(midjourneyPollHandler{})
 	service.RegisterSystemTaskHandler(asyncTaskPollHandler{})
 	service.RegisterSystemTaskHandler(systemTaskCleanupHandler{})
+	service.RegisterSystemTaskHandler(modelDetectionPollHandler{})
 }
 
 // systemTaskCleanupHandler deletes, once a day, the finished system tasks
@@ -39,12 +41,15 @@ func (systemTaskCleanupHandler) NewPayload() any { return nil }
 
 func (systemTaskCleanupHandler) Run(ctx context.Context, task *model.SystemTask, runnerID string) {
 	days := max(operation_setting.GetSystemTaskSetting().RetentionDays, 1)
-	deleted, err := model.DeleteFinishedSystemTasks(ctx, common.GetTimestamp()-int64(days)*24*60*60)
+	now := common.GetTimestamp()
+	deleted, err := model.DeleteFinishedSystemTasks(ctx, now-int64(days)*24*60*60)
+	expired, artworkErr := model.DeleteExpiredDetectionArtworks(ctx, now-int64(model.ModelDetectionArtworkRetentionDays)*24*60*60)
+	err = errors.Join(err, artworkErr)
 	status := model.SystemTaskStatusSucceeded
 	if err != nil {
 		status = model.SystemTaskStatusFailed
 	}
-	finishSystemTaskHandler(task, runnerID, status, map[string]int64{"deleted_count": deleted}, err)
+	finishSystemTaskHandler(task, runnerID, status, map[string]int64{"deleted_count": deleted, "expired_artworks": expired}, err)
 }
 
 // channelTestHandler runs the scheduled "test all channels" job. Enablement and

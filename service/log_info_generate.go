@@ -82,7 +82,7 @@ func AppendRelayLogAdminInfo(ctx *gin.Context, relayInfo *relaycommon.RelayInfo,
 		if relayInfo.ConversionDiagnosticsTruncated() {
 			other.SetAdmin("conversion_diagnostics_truncated", true)
 		}
-		if len(relayInfo.RequestPluginSteps) > 0 {
+		if !common.GetContextKeyBool(ctx, constant.ContextKeyModelDetectionSample) && len(relayInfo.RequestPluginSteps) > 0 {
 			other.SetAdmin("request_plugins", relayInfo.RequestPluginSteps)
 		}
 	}
