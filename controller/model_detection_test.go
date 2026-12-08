@@ -458,9 +458,20 @@ func TestModelDetectionPinnedRelayAccounting(t *testing.T) {
 		})
 		return envelope.Data.ID
 	}
+	waitDrawing := func(id string) *httptest.ResponseRecorder {
+		for range 500 {
+			res := request(http.MethodGet, "/history/"+id, "")
+			if !strings.Contains(res.Body.String(), `"execution":"running"`) {
+				return res
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+		return request(http.MethodGet, "/history/"+id, "")
+	}
 	artID := readDrawingID(request(http.MethodPost, "/drawing/run", drawingRequest))
 	legacyGIF := []byte("GIF89a\x01\x00\x01\x00\x80\x00\x00\x00\x00\x00\xff\xff\xff!\xf9\x04\x01\x00\x00\x00\x00,\x00\x00\x00\x00\x01\x00\x01\x00\x00\x02\x02D\x01\x00;")
 	require.NoError(t, model.DB.Create(&model.ModelDetectionArtwork{RoundID: artID, PNG: legacyGIF}).Error)
+	waitDrawing(artID)
 	artResponse := request(http.MethodGet, "/history/"+artID+"/artwork", "")
 	require.Equal(t, http.StatusOK, artResponse.Code)
 	assert.Equal(t, "image/gif", artResponse.Header().Get("Content-Type"))
@@ -475,7 +486,7 @@ func TestModelDetectionPinnedRelayAccounting(t *testing.T) {
 	require.NoError(t, common.UnmarshalJsonStr(detail, &savedDrawing))
 	assert.Equal(t, presetEnvelope.Data[0].RequestPrompt, savedDrawing.Data.Snapshot.Prompt)
 	htmlArtID := readDrawingID(request(http.MethodPost, "/drawing/run", drawingRequest))
-	htmlDetail := request(http.MethodGet, "/history/"+htmlArtID, "")
+	htmlDetail := waitDrawing(htmlArtID)
 	require.Equal(t, http.StatusOK, htmlDetail.Code, htmlDetail.Body.String())
 	assert.Contains(t, htmlDetail.Body.String(), `"result":"html"`)
 	var savedHTML struct {
@@ -501,9 +512,9 @@ func TestModelDetectionPinnedRelayAccounting(t *testing.T) {
 	})
 	setting.ModelRequestRateLimitEnabled = true
 	require.NoError(t, setting.UpdateModelRequestRateLimitGroupByJSONString(`{"default":[1,1]}`))
-	readDrawingID(request(http.MethodPost, "/drawing/run", drawingRequest))
+	waitDrawing(readDrawingID(request(http.MethodPost, "/drawing/run", drawingRequest)))
 	limitedID := readDrawingID(request(http.MethodPost, "/drawing/run", drawingRequest))
-	limitedDetail := request(http.MethodGet, "/history/"+limitedID, "")
+	limitedDetail := waitDrawing(limitedID)
 	require.Equal(t, http.StatusOK, limitedDetail.Code)
 	assert.Contains(t, limitedDetail.Body.String(), `"execution":"failed"`)
 	assert.Contains(t, limitedDetail.Body.String(), `"failure":"rate_limited"`)

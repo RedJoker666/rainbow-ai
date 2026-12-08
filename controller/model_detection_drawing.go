@@ -3,6 +3,7 @@ package controller
 import (
 	"context"
 	"net/http"
+	"sync"
 	"time"
 
 	"github.com/QuantumNous/new-api/common"
@@ -28,6 +29,33 @@ var drawingPresets = []drawingPreset{
 	{"solar-eclipse", "2", "用 SVG 做一段日食循环动画，让月球从左向右掠过画面中央的太阳，依次呈现初亏、全食和复圆。", []string{"moon_direction", "occlusion", "eclipse_phases"}},
 	{"metro-transfer", "2", "用 SVG 做一段双线地铁动画，让两列车分别沿直轨和弯轨驶入同一座换乘站，依次停靠后按原顺序驶离。", []string{"track_following", "station_stop", "departure_order"}},
 	{"gear-train", "2", "用 SVG 做一段循环动画，让 8 齿、16 齿和 24 齿的三个齿轮依次啮合转动，最左侧齿轮顺时针匀速旋转。", []string{"tooth_counts", "opposite_rotation", "speed_ratio", "seamless_loop"}},
+}
+
+var drawingCancelMu sync.Mutex
+var drawingCancels = map[string]context.CancelFunc{}
+
+func registerDrawingCancel(id string, cancel context.CancelFunc) {
+	drawingCancelMu.Lock()
+	drawingCancels[id] = cancel
+	drawingCancelMu.Unlock()
+}
+
+func unregisterDrawingCancel(id string) {
+	drawingCancelMu.Lock()
+	delete(drawingCancels, id)
+	drawingCancelMu.Unlock()
+}
+
+// cancelDrawing asks the in-flight drawing round to stop. It reports whether a
+// local execution was still registered; the round itself records the outcome.
+func cancelDrawing(id string) bool {
+	drawingCancelMu.Lock()
+	cancel, ok := drawingCancels[id]
+	drawingCancelMu.Unlock()
+	if ok {
+		cancel()
+	}
+	return ok
 }
 
 func ModelDetectionDrawingPresets(c *gin.Context) {
@@ -68,56 +96,102 @@ func StartModelDetectionDrawing(c *gin.Context) {
 		c.JSON(http.StatusBadRequest, gin.H{"code": "invalid_preset"})
 		return
 	}
-	ctx, cancel := context.WithTimeout(c.Request.Context(), detectionRoundTimeout)
-	defer cancel()
+	requestCtx := c.Request.Context()
 	_, user, err := service.ValidateLoginSession(identity)
 	if err != nil || !service.IsUserSelectableGroup(user.Group, group) {
 		c.JSON(http.StatusForbidden, gin.H{"code": "target_unavailable"})
 		return
 	}
-	release, status := acquireDetectionRound(ctx, user.Id)
+	release, status := acquireDetectionRound(requestCtx, user.Id)
 	if release == nil {
 		c.JSON(status, gin.H{"code": "detection_busy"})
 		return
 	}
-	defer release()
-	targets, err := detectionTargets(ctx, group, name)
+	targets, err := detectionTargets(requestCtx, group, name)
 	if err != nil {
+		release()
 		c.JSON(http.StatusServiceUnavailable, gin.H{"code": "detection_unavailable"})
 		return
 	}
 	if len(targets[name]) == 0 {
+		release()
 		c.JSON(http.StatusForbidden, gin.H{"code": "target_unavailable"})
 		return
 	}
 	target := pickDetectionTarget(targets[name])
-	if !target.stillAvailable(ctx) {
+	if !target.stillAvailable(requestCtx) {
+		release()
 		c.JSON(http.StatusForbidden, gin.H{"code": "target_unavailable"})
 		return
 	}
-	id, _, _ := executeDrawing(ctx, c.Request.Context(), user, target, preset, nil)
-	if id == "" {
+	round, snapshot := newDrawingRound(user, target, preset, time.Now())
+	if err := model.CreateModelDetectionRound(requestCtx, &round); err != nil {
+		release()
 		c.JSON(http.StatusServiceUnavailable, gin.H{"code": "history_unavailable"})
 		return
 	}
-	common.ApiSuccess(c, gin.H{"id": id})
+	// The round runs detached from the request so an idle proxy timeout cannot
+	// cancel a long drawing generation. Stop is delivered through cancelDrawing.
+	runCtx, cancel := context.WithTimeout(context.Background(), detectionRoundTimeout)
+	registerDrawingCancel(round.ID, cancel)
+	go func() {
+		defer release()
+		defer unregisterDrawingCancel(round.ID)
+		defer cancel()
+		executeDrawingRun(runCtx, runCtx, &round, snapshot, target, preset, user, nil)
+	}()
+	common.ApiSuccess(c, gin.H{"id": round.ID})
+}
+
+func StopModelDetectionDrawing(c *gin.Context) {
+	identity, ok := middleware.GetSessionAuthIdentity(c)
+	if !ok {
+		c.JSON(http.StatusUnauthorized, gin.H{"code": "session_required"})
+		return
+	}
+	payload, ok := decodeDetectionInput(c, 1024, "id")
+	var id string
+	if !ok || common.Unmarshal(payload["id"], &id) != nil || !validDetectionID(id) {
+		c.JSON(http.StatusBadRequest, gin.H{"code": "invalid_id"})
+		return
+	}
+	_, user, err := service.ValidateLoginSession(identity)
+	if err != nil {
+		c.JSON(http.StatusForbidden, gin.H{"code": "target_unavailable"})
+		return
+	}
+	if _, err := model.GetOwnedModelDetectionRound(c.Request.Context(), id, user.Id); err != nil {
+		c.JSON(http.StatusNotFound, gin.H{"code": "not_found"})
+		return
+	}
+	common.ApiSuccess(c, gin.H{"cancelled": cancelDrawing(id)})
+}
+
+func newDrawingRound(user *model.UserBase, target modelDetectionTarget, preset drawingPreset, started time.Time) (model.ModelDetectionRound, detectionSnapshot) {
+	round := model.ModelDetectionRound{
+		ID: common.GetUUID(), OwnerID: user.Id, Kind: model.DetectionDrawing,
+		TargetGroup: target.group, TargetModel: target.model, CreatedAt: started.Unix(),
+		PresetID: preset.ID, PresetVersion: preset.Version,
+		Deadline:  started.Add(detectionRoundTimeout + 15*time.Second).Unix(),
+		Execution: model.DetectionRunning,
+	}
+	snapshot := detectionSnapshot{Version: 2, Prompt: preset.Prompt, Review: preset.Checks}
+	initial, _ := common.Marshal(snapshot)
+	round.Snapshot = model.LongText(initial)
+	return round, snapshot
 }
 
 func executeDrawing(ctx, parent context.Context, user *model.UserBase, target modelDetectionTarget, preset drawingPreset, retry func() *model.UserBase) (string, bool, string) {
-	group, name := target.group, target.model
-	started := time.Now()
-	round := model.ModelDetectionRound{
-		ID: common.GetUUID(), OwnerID: user.Id, Kind: model.DetectionDrawing,
-		TargetGroup: group, TargetModel: name, CreatedAt: started.Unix(), PresetID: preset.ID, PresetVersion: preset.Version,
-		Deadline: started.Add(detectionRoundTimeout + 15*time.Second).Unix(), Execution: model.DetectionRunning,
-	}
-	prompt := preset.Prompt
-	snapshot := detectionSnapshot{Version: 2, Prompt: prompt, Review: preset.Checks}
-	initial, _ := common.Marshal(snapshot)
-	round.Snapshot = model.LongText(initial)
+	round, snapshot := newDrawingRound(user, target, preset, time.Now())
 	if err := model.CreateModelDetectionRound(ctx, &round); err != nil {
 		return "", false, ""
 	}
+	return executeDrawingRun(ctx, parent, &round, snapshot, target, preset, user, retry)
+}
+
+func executeDrawingRun(ctx, parent context.Context, round *model.ModelDetectionRound, snapshot detectionSnapshot, target modelDetectionTarget, preset drawingPreset, user *model.UserBase, retry func() *model.UserBase) (string, bool, string) {
+	started := time.Unix(round.CreatedAt, 0)
+	prompt := preset.Prompt
 	run := func(account *model.UserBase) modelDetectionSampleResult {
 		sampleCtx, cancel := context.WithTimeout(ctx, drawingSampleTimeout)
 		defer cancel()
@@ -145,7 +219,7 @@ func executeDrawing(ctx, parent context.Context, user *model.UserBase, target mo
 		raster = nil
 	}
 	snapshot.Elapsed = time.Since(started).Milliseconds()
-	if !finishDetectionRound(round, snapshot, raster) {
+	if !finishDetectionRound(*round, snapshot, raster) {
 		return "", false, ""
 	}
 	return round.ID, round.Result == "html", round.Failure

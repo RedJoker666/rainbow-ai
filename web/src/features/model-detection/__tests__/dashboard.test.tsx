@@ -482,13 +482,15 @@ it('keeps drawing selections localized and displays the completed sample inline'
     expect(post).toHaveBeenCalledWith(
       expect.stringMatching(/drawing\/run$/),
       { group: 'default', model: 'drawing-model', preset: preset.id },
-      expect.objectContaining({ timeout: 200_000 })
+      expect.objectContaining({ timeout: 30_000 })
     )
     finish()
     expect(
-      await screen.findByRole('img', {
-        name: zh.translation['Detection artwork'],
-      })
+      await screen.findByRole(
+        'img',
+        { name: zh.translation['Detection artwork'] },
+        { timeout: 5_000 }
+      )
     ).toBeVisible()
     expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
   } finally {

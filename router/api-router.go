@@ -105,6 +105,7 @@ func SetApiRouter(router *gin.Engine) {
 				selfRoute.POST("/model-detection/verify", controller.VerifyModelDetection)
 				selfRoute.GET("/model-detection/drawing/presets", controller.ModelDetectionDrawingPresets)
 				selfRoute.POST("/model-detection/drawing/run", controller.StartModelDetectionDrawing)
+				selfRoute.POST("/model-detection/drawing/stop", controller.StopModelDetectionDrawing)
 				selfRoute.GET("/model-detection/overview", controller.GetModelDetectionOverview)
 				selfRoute.GET("/model-detection/history", controller.ListModelDetectionHistory)
 				selfRoute.GET("/model-detection/history/:id", controller.GetModelDetectionHistoryDetail)

@@ -206,11 +206,20 @@ export async function runDrawing(
   target: { group: string; model: string; preset: string },
   signal: AbortSignal
 ) {
+  // The round is queued server-side and returns its id immediately; the caller
+  // polls the history detail until the round reaches a terminal state.
   const { data } = await api.post(`${endpoint}/drawing/run`, target, {
     signal,
-    // Allow the server's 185-second drawing round and terminal write to finish.
-    timeout: 200_000,
+    timeout: 30_000,
   })
   requireServerSuccess(data)
   return z.object({ id: roundSchema.shape.id }).parse(data.data)
+}
+
+export async function stopDrawing(id: string) {
+  const { data } = await api.post(`${endpoint}/drawing/stop`, { id }, {
+    timeout: 10_000,
+  })
+  requireServerSuccess(data)
+  return z.object({ cancelled: z.boolean() }).parse(data.data)
 }

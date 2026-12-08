@@ -21,6 +21,7 @@ import {
   getDetectionDetail,
   historyKey,
   runDrawing,
+  stopDrawing,
   useDrawingPresets,
 } from './history-api'
 import { ArtworkImage, HtmlArtworkPreview } from './history-detail'
@@ -64,16 +65,48 @@ export function DrawingWorkbench(props: {
     if (!canStart || abortRef.current) return
     const request = new AbortController()
     abortRef.current = request
-    setRun({ prompt: selectedPrompt, state: 'running' })
+    const prompt = selectedPrompt
+    setRun({ prompt, state: 'running' })
     try {
-      const result = await runDrawing({ group, model, preset }, request.signal)
-      if (!request.signal.aborted) {
-        setRun({ prompt: selectedPrompt, state: 'finished', id: result.id })
+      const queued = await runDrawing({ group, model, preset }, request.signal)
+      if (request.signal.aborted) return
+      setRun({ prompt, state: 'running', id: queued.id })
+      let terminal = false
+      for (let i = 0; i < 320; i += 1) {
+        await new Promise<void>((resolve) => {
+          const timer = setTimeout(resolve, 1500)
+          request.signal.addEventListener(
+            'abort',
+            () => {
+              clearTimeout(timer)
+              resolve()
+            },
+            { once: true }
+          )
+        })
+        if (request.signal.aborted) return
+        let detail
+        try {
+          detail = await getDetectionDetail(queued.id, request.signal)
+        } catch {
+          if (request.signal.aborted) return
+          continue
+        }
+        const execution = detail.round.execution
+        if (execution === 'running') continue
+        terminal = true
+        if (execution === 'completed') {
+          setRun({ prompt, state: 'finished', id: queued.id })
+        } else if (execution === 'cancelled') {
+          setRun({ prompt, state: 'cancelled' })
+        } else {
+          setRun({ prompt, state: 'failed' })
+        }
+        break
       }
+      if (!terminal) setRun({ prompt, state: 'failed' })
     } catch {
-      if (!request.signal.aborted) {
-        setRun({ prompt: selectedPrompt, state: 'failed' })
-      }
+      if (!request.signal.aborted) setRun({ prompt, state: 'failed' })
     } finally {
       abortRef.current = null
       props.onHistoryChanged()
@@ -145,6 +178,9 @@ export function DrawingWorkbench(props: {
           <Button
             variant='outline'
             onClick={() => {
+              if (run?.state === 'running' && run.id) {
+                void stopDrawing(run.id).catch(() => {})
+              }
               abortRef.current?.abort()
               setRun({ prompt: run.prompt, state: 'cancelled' })
             }}
@@ -172,7 +208,8 @@ export function DrawingWorkbench(props: {
 }
 
 type DrawingRun = { prompt: string } & (
-  | { state: 'running' | 'failed' | 'cancelled' }
+  | { state: 'running'; id?: string }
+  | { state: 'failed' | 'cancelled' }
   | { state: 'finished'; id: string }
 )
 
