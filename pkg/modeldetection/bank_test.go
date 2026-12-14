@@ -99,6 +99,52 @@ func TestReferenceDirUsesExistingDirectoryOnly(t *testing.T) {
 	assert.Equal(t, "", referenceDir())
 }
 
+func TestReloadReplacesReferenceRevision(t *testing.T) {
+	previous := loadedReference.Load()
+	t.Cleanup(func() { loadedReference.Store(previous) })
+	loadedReference.Store(nil)
+
+	t.Setenv(referenceDirEnv, writeReferenceFixture(t, "reload-rev-one"))
+	detector, err := Load()
+	require.NoError(t, err)
+	require.NotNil(t, detector)
+	require.Equal(t, "reload-rev-one", Revision())
+
+	t.Setenv(referenceDirEnv, writeReferenceFixture(t, "reload-rev-two"))
+	revision, err := Reload()
+	require.NoError(t, err)
+	require.Equal(t, "reload-rev-two", revision)
+	require.Equal(t, "reload-rev-two", Revision())
+
+	before := Revision()
+	t.Setenv(referenceDirEnv, t.TempDir())
+	_, err = Reload()
+	require.Error(t, err)
+	require.Equal(t, before, Revision())
+}
+
+func writeReferenceFixture(t *testing.T, revision string) string {
+	t.Helper()
+	dir := t.TempDir()
+	digests := map[string]string{}
+	for _, name := range referenceFileNames {
+		file, err := assets.Open("data/" + name + ".gz")
+		require.NoError(t, err)
+		reader, err := gzip.NewReader(file)
+		require.NoError(t, err)
+		body, err := io.ReadAll(reader)
+		require.NoError(t, err)
+		require.NoError(t, reader.Close())
+		require.NoError(t, file.Close())
+		require.NoError(t, os.WriteFile(filepath.Join(dir, name), body, 0600))
+		digests[name] = fmt.Sprintf("%x", sha256.Sum256(body))
+	}
+	manifest := fmt.Sprintf(`{"revision":"%s","files":{"unified_bank.json":"%s","shared_detector.bin":"%s"}}`,
+		revision, digests["unified_bank.json"], digests["shared_detector.bin"])
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "manifest.json"), []byte(manifest), 0600))
+	return dir
+}
+
 type emptyAssets struct{}
 
 func (emptyAssets) Open(string) (fs.File, error) { return nil, fs.ErrNotExist }

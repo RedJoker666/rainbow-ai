@@ -1,9 +1,11 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { Settings2 } from 'lucide-react'
+import { RefreshCw, Settings2 } from 'lucide-react'
 import { useState } from 'react'
 import { useTranslation } from 'react-i18next'
+import { toast } from 'sonner'
 import { z } from 'zod'
 
+import { ConfirmDialog } from '@/components/confirm-dialog'
 import { Dialog } from '@/components/dialog'
 import { Button } from '@/components/ui/button'
 import { Checkbox } from '@/components/ui/checkbox'
@@ -45,6 +47,7 @@ const configSchema = z.object({
   settings: settingsSchema,
   targets: z.array(detectionTargetSchema),
 })
+const referenceSchema = z.object({ revision: z.string() })
 type Settings = z.infer<typeof settingsSchema>
 type Target = z.infer<typeof detectionTargetSchema>
 const targetKey = (target: Target) =>
@@ -89,6 +92,51 @@ export function DashboardSettings() {
         />
       )}
     </Dialog>
+  )
+}
+
+export function ReferenceBankUpdate() {
+  const { t } = useTranslation()
+  const client = useQueryClient()
+  const [open, setOpen] = useState(false)
+  const mutation = useMutation({
+    mutationFn: async () => {
+      const { data } = await api.post(`${endpoint}/reference/refresh`)
+      requireServerSuccess(data)
+      return referenceSchema.parse(data.data)
+    },
+    onSuccess: (data) => {
+      setOpen(false)
+      toast.success(
+        t('Reference bank updated to {{revision}}', {
+          revision: data.revision,
+        })
+      )
+      void client.invalidateQueries({ queryKey: historyKey })
+    },
+  })
+  return (
+    <>
+      <Button
+        variant='outline'
+        onClick={() => setOpen(true)}
+        disabled={mutation.isPending}
+      >
+        <RefreshCw aria-hidden='true' />
+        {t('Update reference bank')}
+      </Button>
+      <ConfirmDialog
+        open={open}
+        onOpenChange={setOpen}
+        title={t('Update reference bank')}
+        desc={t(
+          'Reload the reference bank from the configured directory. It takes effect for subsequent detections.'
+        )}
+        confirmText={t('Update reference bank')}
+        handleConfirm={() => mutation.mutate()}
+        isLoading={mutation.isPending}
+      />
+    </>
   )
 }
 

@@ -13,6 +13,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 
 	lmfpd "github.com/Ikaleio/dubias/sdk/go"
 	"github.com/QuantumNous/new-api/common"
@@ -38,25 +39,55 @@ type referenceManifest struct {
 //go:embed data/*.gz
 var assets embed.FS
 
-var loadedReferenceRevision = ReferenceRevision
+type referenceSnapshot struct {
+	detector *lmfpd.Detector
+	revision string
+}
+
+var loadedReference atomic.Pointer[referenceSnapshot]
 
 // Revision returns the revision of the reference bank currently loaded in memory.
 func Revision() string {
-	return loadedReferenceRevision
+	if snapshot := loadedReference.Load(); snapshot != nil {
+		return snapshot.revision
+	}
+	return ReferenceRevision
 }
 
-var Load = sync.OnceValues(func() (*lmfpd.Detector, error) {
-	dir := referenceDir()
-	if dir == "" {
-		return load(assets)
-	}
-	detector, revision, err := loadReferenceDir(dir)
+var initialLoad = sync.OnceValues(func() (*lmfpd.Detector, error) {
+	detector, revision, err := loadReference()
 	if err != nil {
 		return nil, err
 	}
-	loadedReferenceRevision = revision
+	loadedReference.Store(&referenceSnapshot{detector: detector, revision: revision})
 	return detector, nil
 })
+
+func Load() (*lmfpd.Detector, error) {
+	if snapshot := loadedReference.Load(); snapshot != nil {
+		return snapshot.detector, nil
+	}
+	return initialLoad()
+}
+
+// Reload replaces the loaded reference bank with the currently configured one.
+func Reload() (string, error) {
+	detector, revision, err := loadReference()
+	if err != nil {
+		return "", err
+	}
+	loadedReference.Store(&referenceSnapshot{detector: detector, revision: revision})
+	return revision, nil
+}
+
+func loadReference() (*lmfpd.Detector, string, error) {
+	dir := referenceDir()
+	if dir == "" {
+		detector, err := load(assets)
+		return detector, ReferenceRevision, err
+	}
+	return loadReferenceDir(dir)
+}
 
 func referenceDir() string {
 	dir := strings.TrimSpace(os.Getenv(referenceDirEnv))

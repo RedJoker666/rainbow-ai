@@ -1,5 +1,5 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
-import { act, render, screen, within } from '@testing-library/react'
+import { act, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import i18next from 'i18next'
 import { useState } from 'react'
@@ -121,6 +121,43 @@ it('shows settings only for administrators and filters the model table by pricin
     '/api/option/model-detection',
     { ...settings, display: [{ group: 'premium', model: 'beta' }] },
     expect.anything()
+  )
+})
+
+it('lets administrators update the reference bank from the dashboard header', async () => {
+  const user = userEvent.setup()
+  vi.spyOn(api, 'get').mockResolvedValue({
+    data: { success: true, data: { items: [], next: '', since: 0, until: 0 } },
+  })
+  const refresh = vi.spyOn(api, 'post').mockResolvedValue({
+    data: {
+      success: true,
+      data: { revision: 'next-rev', previous_revision: 'old-rev' },
+    },
+  })
+  const ordinary = { id: 1, username: 'tester', role: ROLE.USER }
+  useAuthStore.getState().auth.setUser(ordinary)
+  renderDashboard()
+  expect(
+    screen.queryByRole('button', { name: 'Update reference bank' })
+  ).not.toBeInTheDocument()
+
+  useAuthStore.getState().auth.setUser({ ...ordinary, role: ROLE.ADMIN })
+  await user.click(
+    await screen.findByRole('button', { name: 'Update reference bank' })
+  )
+  const dialog = await screen.findByRole('alertdialog')
+  expect(dialog).toHaveTextContent('Update reference bank')
+  await user.click(
+    within(dialog).getByRole('button', { name: 'Update reference bank' })
+  )
+  await waitFor(() =>
+    expect(refresh).toHaveBeenCalledWith(
+      '/api/option/model-detection/reference/refresh'
+    )
+  )
+  await waitFor(() =>
+    expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument()
   )
 })
 

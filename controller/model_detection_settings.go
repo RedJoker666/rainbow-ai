@@ -8,6 +8,7 @@ import (
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/middleware"
 	"github.com/QuantumNous/new-api/model"
+	"github.com/QuantumNous/new-api/pkg/modeldetection"
 	"github.com/QuantumNous/new-api/service"
 	"github.com/gin-gonic/gin"
 )
@@ -103,4 +104,25 @@ func UpdateModelDetectionSettings(c *gin.Context) {
 	recordManageAudit(c, "model_detection.dashboard.update", map[string]any{"polling_enabled": settings.Enabled, "interval_minutes": settings.IntervalMinutes, "target_count": len(settings.Poll)})
 	settings.PollingAdminID = 0
 	common.ApiSuccess(c, settings)
+}
+
+func GetModelDetectionReference(c *gin.Context) {
+	if !detectionHistoryAuthorized(c) {
+		return
+	}
+	common.ApiSuccess(c, gin.H{"revision": modeldetection.Revision()})
+}
+
+func ReloadModelDetectionReference(c *gin.Context) {
+	if !detectionHistoryAuthorized(c) {
+		return
+	}
+	previous := modeldetection.Revision()
+	revision, err := modeldetection.Reload()
+	if err != nil {
+		common.ApiError(c, common.NewMessage("Could not update the reference bank: {{error}}", map[string]any{"error": err.Error()}))
+		return
+	}
+	recordManageAudit(c, "model_detection.reference.update", map[string]any{"previous_revision": previous, "revision": revision})
+	common.ApiSuccess(c, gin.H{"previous_revision": previous, "revision": revision})
 }

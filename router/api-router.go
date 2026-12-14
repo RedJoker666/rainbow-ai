@@ -226,6 +226,8 @@ func SetApiRouter(router *gin.Engine) {
 		detectionSettingsRoute := apiRouter.Group("/option/model-detection", middleware.AdminAuth())
 		detectionSettingsRoute.GET("", controller.GetModelDetectionSettings)
 		detectionSettingsRoute.PUT("", controller.UpdateModelDetectionSettings)
+		detectionSettingsRoute.GET("/reference", controller.GetModelDetectionReference)
+		detectionSettingsRoute.POST("/reference/refresh", controller.ReloadModelDetectionReference)
 		optionRoute := apiRouter.Group("/option")
 		optionRoute.Use(middleware.RootAuth())
 		{

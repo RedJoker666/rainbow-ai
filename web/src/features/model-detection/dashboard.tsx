@@ -17,7 +17,7 @@ import {
   type DashboardSearch,
   type DashboardTab,
 } from './dashboard-search'
-import { DashboardSettings } from './dashboard-settings'
+import { DashboardSettings, ReferenceBankUpdate } from './dashboard-settings'
 import { DetectionHistory } from './detection-history'
 import { DrawingWorkbench } from './drawing-workbench'
 import { historyKey, useDrawingPresets } from './history-api'
@@ -49,6 +49,7 @@ export function DetectionDashboard(props: {
     <SectionPageLayout>
       <SectionPageLayout.Title>{t('Model detection')}</SectionPageLayout.Title>
       <SectionPageLayout.Actions>
+        {isAdmin && <ReferenceBankUpdate />}
         {isAdmin && <DashboardSettings />}
       </SectionPageLayout.Actions>
       <SectionPageLayout.Content>
