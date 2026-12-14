@@ -18,6 +18,7 @@ For commercial licensing, please contact support@quantumnous.com
 */
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import {
+  flexRender,
   getCoreRowModel,
   useReactTable,
   type VisibilityState,
@@ -51,6 +52,7 @@ const log = usageLogSchema.parse({
   other: JSON.stringify({
     cache_tokens: 300,
     cache_creation_tokens_5m: 200,
+    usage_semantic: 'openai',
     model_ratio: 1,
   }),
 })
@@ -60,6 +62,7 @@ function Fixture(props: {
   visibility?: VisibilityState
   logs?: UsageLog[]
   loading?: boolean
+  renderDesktopToken?: boolean
 }) {
   const columns = useCommonLogsColumns(props.admin ?? true, false)
   const context = useUsageLogsContext()
@@ -69,8 +72,17 @@ function Fixture(props: {
     getCoreRowModel: getCoreRowModel(),
     state: { columnVisibility: props.visibility ?? {} },
   })
+  const tokenCell = table
+    .getRowModel()
+    .rows[0]?.getAllCells()
+    .find((cell) => cell.column.id === 'prompt_tokens')
   return (
     <>
+      {props.renderDesktopToken && tokenCell && (
+        <div data-testid='desktop-token-cell'>
+          {flexRender(tokenCell.column.columnDef.cell, tokenCell.getContext())}
+        </div>
+      )}
       <button type='button' onClick={() => context.setSensitiveVisible(false)}>
         Hide sensitive data
       </button>
@@ -218,12 +230,58 @@ it('respects hidden columns and omits admin fields in the self view', () => {
   expect(screen.queryByText('enterprise-production')).not.toBeInTheDocument()
 })
 
-it('keeps input, output and cache quantities readable without empty metric cells', () => {
-  renderLogs()
+it('keeps input, output, compact cache hit rate and cache writes consistent across layouts', () => {
+  renderLogs({ renderDesktopToken: true })
   expect(screen.getByText('Input')).toBeVisible()
   expect(screen.getByText('Output')).toBeVisible()
-  expect(screen.getByText(/300/)).toBeVisible()
-  expect(screen.getByText('Cache ↑ 200')).toBeVisible()
+  expect(screen.getAllByText('300')).toHaveLength(2)
+  expect(screen.getAllByText('Hit 25%')).toHaveLength(2)
+  expect(screen.getAllByText('↑ 200')).toHaveLength(2)
+  expect(
+    screen.getByTestId('desktop-token-cell').firstElementChild
+  ).toHaveClass('flex-col')
+  for (const badge of screen.getAllByText('Hit 25%')) {
+    expect(badge.parentElement).toHaveClass('flex-wrap')
+  }
+})
+
+it('shows zero hits and omits an uncertain hit rate while preserving the read quantity', () => {
+  const { rerender } = renderLogs({
+    logs: [
+      {
+        ...log,
+        completion_tokens: 0,
+        other: JSON.stringify({ cache_tokens: 0, usage_semantic: 'openai' }),
+      },
+    ],
+  })
+  expect(screen.getByText('Hit 0%')).toBeVisible()
+
+  rerender(
+    <QueryClientProvider
+      client={
+        new QueryClient({ defaultOptions: { queries: { retry: false } } })
+      }
+    >
+      <UsageLogsProvider>
+        <Fixture
+          logs={[
+            {
+              ...log,
+              prompt_tokens: 0,
+              completion_tokens: 0,
+              other: JSON.stringify({
+                cache_tokens: 300,
+                usage_semantic: 'unknown',
+              }),
+            },
+          ]}
+        />
+      </UsageLogsProvider>
+    </QueryClientProvider>
+  )
+  expect(screen.getByText('300')).toBeVisible()
+  expect(screen.queryByText(/Hit/)).not.toBeInTheDocument()
 })
 
 it('shows the established empty state when no logs exist', () => {

@@ -57,7 +57,10 @@ export function DashboardSettings() {
     queryKey: [...historyKey, 'settings'],
     enabled: open,
     queryFn: async ({ signal }) => {
-      const { data } = await api.get(endpoint, { signal })
+      const { data } = await api.get(endpoint, {
+        signal,
+        disableDuplicate: true,
+      })
       requireServerSuccess(data)
       return configSchema.parse(data.data)
     },

@@ -74,6 +74,7 @@ type modelDetectionSampleCall struct {
 	stream bool
 	target *modelDetectionTarget
 	user   *model.UserBase
+	token  *model.Token
 	prompt string
 }
 
@@ -87,11 +88,20 @@ var modelDetectionSampleEngine = sync.OnceValue(func() *gin.Engine {
 		ctx := c.Request.Context()
 		call := ctx.Value(modelDetectionSampleKey{}).(*modelDetectionSampleCall)
 		call.user.WriteContext(c)
-		c.Set("id", call.user.Id)
+		if call.token != nil {
+			if err := middleware.SetupContextForToken(c, call.token); err != nil {
+				c.AbortWithStatusJSON(http.StatusUnauthorized, gin.H{"error": detectionRejected})
+				return
+			}
+		} else {
+			c.Set("id", call.user.Id)
+			c.Set("token_name", "model-detection")
+		}
 		c.Set(common.RequestIdKey, common.NewRequestId())
-		c.Set("token_name", "model-detection")
 		common.SetContextKey(c, constant.ContextKeyRequestStartTime, time.Now())
-		common.SetContextKey(c, constant.ContextKeyTokenGroup, call.target.group)
+		if call.token == nil {
+			common.SetContextKey(c, constant.ContextKeyTokenGroup, call.target.group)
+		}
 		common.SetContextKey(c, constant.ContextKeyUsingGroup, call.target.group)
 		common.SetContextKey(c, constant.ContextKeyModelDetectionSample, true)
 		common.SetContextKey(c, constant.ContextKeyModelDetectionTarget, call.target.mapped)
@@ -222,9 +232,9 @@ func capDetectionReply(text string, expected int, finished bool) (string, bool) 
 
 func (w *modelDetectionResponseWriter) Flush() { w.WriteHeader(http.StatusOK) }
 
-func runModelDetectionSample(ctx context.Context, user *model.UserBase, target *modelDetectionTarget, prompt string, options detectionSampleOptions) modelDetectionSampleResult {
+func runModelDetectionSample(ctx context.Context, user *model.UserBase, token *model.Token, target *modelDetectionTarget, prompt string, options detectionSampleOptions) modelDetectionSampleResult {
 	writer := &modelDetectionResponseWriter{responsesWSResponseWriter: responsesWSResponseWriter{header: make(http.Header)}, options: options}
-	call := &modelDetectionSampleCall{writer: writer, user: user, target: target, prompt: prompt, stream: options.stream}
+	call := &modelDetectionSampleCall{writer: writer, user: user, token: token, target: target, prompt: prompt, stream: options.stream}
 	requestBody := dto.GeneralOpenAIRequest{
 		Model:     target.model,
 		Messages:  []dto.Message{{Role: "user", Content: prompt}},

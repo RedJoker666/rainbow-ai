@@ -78,10 +78,12 @@ func StartModelDetectionDrawing(c *gin.Context) {
 		c.JSON(http.StatusUnauthorized, gin.H{"code": "session_required"})
 		return
 	}
-	payload, ok := decodeDetectionInput(c, 4096, "group", "model", "preset")
-	var group, name, presetID string
-	if !ok || common.Unmarshal(payload["group"], &group) != nil || common.Unmarshal(payload["model"], &name) != nil ||
-		common.Unmarshal(payload["preset"], &presetID) != nil || group == "" || name == "" || !validDetectionTargetNames(group, name) {
+	payload, ok := decodeDetectionInput(c, 4096, "token_id", "model", "preset")
+	var tokenID int
+	var name, presetID string
+	if !ok || common.Unmarshal(payload["token_id"], &tokenID) != nil || tokenID <= 0 ||
+		common.Unmarshal(payload["model"], &name) != nil ||
+		common.Unmarshal(payload["preset"], &presetID) != nil || name == "" || !validDetectionTargetNames("", name) {
 		c.JSON(http.StatusBadRequest, gin.H{"code": "invalid_target"})
 		return
 	}
@@ -96,9 +98,24 @@ func StartModelDetectionDrawing(c *gin.Context) {
 		c.JSON(http.StatusBadRequest, gin.H{"code": "invalid_preset"})
 		return
 	}
-	requestCtx := c.Request.Context()
 	_, user, err := service.ValidateLoginSession(identity)
-	if err != nil || !service.IsUserSelectableGroup(user.Group, group) {
+	if err != nil {
+		c.JSON(http.StatusForbidden, gin.H{"code": "target_unavailable"})
+		return
+	}
+	token, err := model.GetTokenByIds(tokenID, user.Id)
+	if err != nil {
+		c.JSON(http.StatusForbidden, gin.H{"code": "target_unavailable"})
+		return
+	}
+	if _, err := model.ValidateUserToken(token.GetFullKey()); err != nil ||
+		token.ModelLimitsEnabled && !middleware.TokenModelLimitAllows(token.GetModelLimitsMap(), name) {
+		c.JSON(http.StatusForbidden, gin.H{"code": "target_unavailable"})
+		return
+	}
+	requestCtx := c.Request.Context()
+	target, ok := selectDetectionTarget(requestCtx, user, token, name)
+	if !ok || !target.stillAvailable(requestCtx) {
 		c.JSON(http.StatusForbidden, gin.H{"code": "target_unavailable"})
 		return
 	}
@@ -107,24 +124,8 @@ func StartModelDetectionDrawing(c *gin.Context) {
 		c.JSON(status, gin.H{"code": "detection_busy"})
 		return
 	}
-	targets, err := detectionTargets(requestCtx, group, name)
-	if err != nil {
-		release()
-		c.JSON(http.StatusServiceUnavailable, gin.H{"code": "detection_unavailable"})
-		return
-	}
-	if len(targets[name]) == 0 {
-		release()
-		c.JSON(http.StatusForbidden, gin.H{"code": "target_unavailable"})
-		return
-	}
-	target := pickDetectionTarget(targets[name])
-	if !target.stillAvailable(requestCtx) {
-		release()
-		c.JSON(http.StatusForbidden, gin.H{"code": "target_unavailable"})
-		return
-	}
-	round, snapshot := newDrawingRound(user, target, preset, time.Now())
+	binding := &detectionRoundBinding{TokenID: token.Id, ChannelID: target.channel.Id, ChannelKeyIndex: target.keyIndex}
+	round, snapshot := newDrawingRound(user, target, preset, time.Now(), binding)
 	if err := model.CreateModelDetectionRound(requestCtx, &round); err != nil {
 		release()
 		c.JSON(http.StatusServiceUnavailable, gin.H{"code": "history_unavailable"})
@@ -138,7 +139,7 @@ func StartModelDetectionDrawing(c *gin.Context) {
 		defer release()
 		defer unregisterDrawingCancel(round.ID)
 		defer cancel()
-		executeDrawingRun(runCtx, runCtx, &round, snapshot, target, preset, user, nil)
+		executeDrawingRun(runCtx, runCtx, &round, snapshot, target, preset, user, token, nil)
 	}()
 	common.ApiSuccess(c, gin.H{"id": round.ID})
 }
@@ -167,7 +168,7 @@ func StopModelDetectionDrawing(c *gin.Context) {
 	common.ApiSuccess(c, gin.H{"cancelled": cancelDrawing(id)})
 }
 
-func newDrawingRound(user *model.UserBase, target modelDetectionTarget, preset drawingPreset, started time.Time) (model.ModelDetectionRound, detectionSnapshot) {
+func newDrawingRound(user *model.UserBase, target modelDetectionTarget, preset drawingPreset, started time.Time, binding *detectionRoundBinding) (model.ModelDetectionRound, detectionSnapshot) {
 	round := model.ModelDetectionRound{
 		ID: common.GetUUID(), OwnerID: user.Id, Kind: model.DetectionDrawing,
 		TargetGroup: target.group, TargetModel: target.model, CreatedAt: started.Unix(),
@@ -175,27 +176,27 @@ func newDrawingRound(user *model.UserBase, target modelDetectionTarget, preset d
 		Deadline:  started.Add(detectionRoundTimeout + 15*time.Second).Unix(),
 		Execution: model.DetectionRunning,
 	}
-	snapshot := detectionSnapshot{Version: 2, Prompt: preset.Prompt, Review: preset.Checks}
+	snapshot := detectionSnapshot{Version: 2, Binding: binding, Prompt: preset.Prompt, Review: preset.Checks}
 	initial, _ := common.Marshal(snapshot)
 	round.Snapshot = model.LongText(initial)
 	return round, snapshot
 }
 
 func executeDrawing(ctx, parent context.Context, user *model.UserBase, target modelDetectionTarget, preset drawingPreset, retry func() *model.UserBase) (string, bool, string) {
-	round, snapshot := newDrawingRound(user, target, preset, time.Now())
+	round, snapshot := newDrawingRound(user, target, preset, time.Now(), nil)
 	if err := model.CreateModelDetectionRound(ctx, &round); err != nil {
 		return "", false, ""
 	}
-	return executeDrawingRun(ctx, parent, &round, snapshot, target, preset, user, retry)
+	return executeDrawingRun(ctx, parent, &round, snapshot, target, preset, user, nil, retry)
 }
 
-func executeDrawingRun(ctx, parent context.Context, round *model.ModelDetectionRound, snapshot detectionSnapshot, target modelDetectionTarget, preset drawingPreset, user *model.UserBase, retry func() *model.UserBase) (string, bool, string) {
+func executeDrawingRun(ctx, parent context.Context, round *model.ModelDetectionRound, snapshot detectionSnapshot, target modelDetectionTarget, preset drawingPreset, user *model.UserBase, token *model.Token, retry func() *model.UserBase) (string, bool, string) {
 	started := time.Unix(round.CreatedAt, 0)
 	prompt := preset.Prompt
 	run := func(account *model.UserBase) modelDetectionSampleResult {
 		sampleCtx, cancel := context.WithTimeout(ctx, drawingSampleTimeout)
 		defer cancel()
-		return runModelDetectionSample(sampleCtx, account, &target, prompt, detectionSampleOptions{})
+		return runModelDetectionSample(sampleCtx, account, token, &target, prompt, detectionSampleOptions{})
 	}
 	result := run(user)
 	if result.failure == detectionUpstreamError && retry != nil && ctx.Err() == nil {

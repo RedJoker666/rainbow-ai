@@ -282,52 +282,122 @@ it('shows calibrated confidence and expands the reference ranking beyond the fir
   expect(within(ranking).getAllByRole('listitem')).toHaveLength(8)
 })
 
-it('clears the selected model when switching to a group with no supported models', async () => {
+it('loads every key page and clears the model when switching duplicate-name keys', async () => {
   const user = userEvent.setup()
   const client = new QueryClient({
     defaultOptions: { queries: { retry: false } },
   })
   vi.spyOn(api, 'post').mockResolvedValue(previewResponse())
-  vi.spyOn(api, 'get').mockImplementation(async (url, config) => {
-    const params = config?.params as { group?: string } | undefined
-    if (String(url).includes('model-detection')) {
-      return {
-        data: {
-          success: true,
-          data: params?.group === 'default' ? ['chat-model'] : [],
-        },
+  const keys = Array.from({ length: 100 }, (_, index) => ({
+    id: index + 1,
+    name: index === 0 ? 'Shared key' : `Key ${index + 1}`,
+    group: 'default',
+  }))
+  const keyPage = vi
+    .spyOn(api, 'get')
+    .mockImplementation(async (url, config) => {
+      const params = config?.params as
+        | { p?: number; token_id?: number }
+        | undefined
+      if (String(url).endsWith('/keys')) {
+        return {
+          data: {
+            success: true,
+            data: {
+              items:
+                params?.p === 1
+                  ? keys
+                  : [{ id: 101, name: 'Shared key', group: 'empty' }],
+              total: 101,
+            },
+          },
+        }
       }
-    }
-    return {
-      data: {
-        success: true,
-        data: { default: { ratio: 1 }, empty: { ratio: 1 } },
-      },
-    }
+      if (String(url).endsWith('/key-models')) {
+        return {
+          data: {
+            success: true,
+            data: params?.token_id === 1 ? ['chat-model'] : [],
+          },
+        }
+      }
+      return { data: { success: true, data: {} } }
+    })
+  const view = render(
+    <QueryClientProvider client={client}>
+      <FingerprintWorkbench />
+    </QueryClientProvider>
+  )
+  const keySelect = screen.getByRole('combobox', { name: 'API key' })
+  const modelSelect = screen.getByRole('combobox', { name: 'Model' })
+  const start = screen.getByRole('button', { name: 'Start detection' })
+  await waitFor(() => expect(keySelect).toBeEnabled())
+  expect(keyPage).toHaveBeenCalledWith(
+    expect.stringContaining('/keys'),
+    expect.objectContaining({ params: { p: 2, page_size: 100 } })
+  )
+  await user.click(keySelect)
+  await user.click(screen.getByRole('option', { name: 'Shared key · default' }))
+  expect(keySelect).toHaveTextContent('Shared key · default')
+  await waitFor(() => expect(modelSelect).toBeEnabled())
+  await user.click(modelSelect)
+  await user.click(screen.getByRole('option', { name: 'chat-model' }))
+  expect(start).toBeEnabled()
+  await user.click(keySelect)
+  await user.click(screen.getByRole('option', { name: 'Shared key · empty' }))
+  expect(keySelect).toHaveTextContent('Shared key · empty')
+  expect(start).toBeDisabled()
+  expect(modelSelect).not.toHaveTextContent('chat-model')
+  expect(
+    await screen.findByText(
+      'No detectable models are available for this API key.'
+    )
+  ).toBeVisible()
+  expect(modelSelect).toBeDisabled()
+  view.unmount()
+  client.clear()
+})
+
+it('shows the key-load error and keeps detection disabled', async () => {
+  const client = new QueryClient({
+    defaultOptions: { queries: { retry: false } },
+  })
+  vi.spyOn(api, 'post').mockResolvedValue(previewResponse())
+  vi.spyOn(api, 'get').mockRejectedValue(new Error('request failed'))
+  const view = render(
+    <QueryClientProvider client={client}>
+      <FingerprintWorkbench />
+    </QueryClientProvider>
+  )
+  expect(await screen.findByRole('alert')).toHaveTextContent(
+    'Could not load detection options.'
+  )
+  expect(screen.getByRole('button', { name: 'Start detection' })).toBeDisabled()
+  view.unmount()
+  client.clear()
+})
+
+it('shows the empty-key state when the account has no usable keys', async () => {
+  const client = new QueryClient({
+    defaultOptions: { queries: { retry: false } },
+  })
+  vi.spyOn(api, 'post').mockResolvedValue(previewResponse())
+  vi.spyOn(api, 'get').mockResolvedValue({
+    data: { success: true, data: { items: [], total: 0 } },
   })
   const view = render(
     <QueryClientProvider client={client}>
       <FingerprintWorkbench />
     </QueryClientProvider>
   )
-  const groups = screen.getByRole('combobox', { name: 'Group' })
-  const models = screen.getByRole('combobox', { name: 'Model' })
-  const start = screen.getByRole('button', { name: 'Start detection' })
-  await waitFor(() => expect(groups).toBeEnabled())
-  await user.click(groups)
-  await user.click(screen.getByRole('option', { name: 'default' }))
-  await waitFor(() => expect(models).toBeEnabled())
-  await user.click(models)
-  await user.click(screen.getByRole('option', { name: 'chat-model' }))
-  expect(start).toBeEnabled()
-  await user.click(groups)
-  await user.click(screen.getByRole('option', { name: 'empty' }))
-  expect(start).toBeDisabled()
-  expect(models).not.toHaveTextContent('chat-model')
   expect(
-    await screen.findByText('No supported models are available in this group.')
-  ).toBeVisible()
-  expect(models).toBeDisabled()
+    await screen.findByRole('combobox', { name: 'API key' })
+  ).toBeDisabled()
+  expect(await screen.findByText('No API key yet')).toHaveAttribute(
+    'role',
+    'status'
+  )
+  expect(screen.getByRole('button', { name: 'Start detection' })).toBeDisabled()
   view.unmount()
   client.clear()
 })
@@ -337,17 +407,6 @@ it('streams updates into the indexed card and stops the network request on user 
   const client = new QueryClient({
     defaultOptions: { queries: { retry: false } },
   })
-  client.setQueryData(
-    ['model-detection-groups'],
-    [
-      { label: 'default', value: 'default' },
-      { label: 'auto', value: 'auto' },
-    ]
-  )
-  client.setQueryData(
-    ['model-detection-models', 'default'],
-    [{ label: 'chat-model', value: 'chat-model' }]
-  )
   const preview = vi
     .spyOn(api, 'post')
     .mockResolvedValueOnce(previewResponse())
@@ -355,9 +414,12 @@ it('streams updates into the indexed card and stops the network request on user 
   vi.spyOn(api, 'get').mockImplementation(async (url) => ({
     data: {
       success: true,
-      data: String(url).includes('model-detection')
-        ? ['chat-model']
-        : { default: { ratio: 1 }, auto: { ratio: 1 } },
+      data: String(url).endsWith('/keys')
+        ? {
+            items: [{ id: 7, name: 'Detection key', group: 'default' }],
+            total: 1,
+          }
+        : ['chat-model'],
     },
   }))
   vi.mocked(getFreshAuthHeaders).mockResolvedValue({
@@ -409,18 +471,20 @@ it('streams updates into the indexed card and stops the network request on user 
   await user.click(screen.getByRole('button', { name: 'New prompt set' }))
   expect(await screen.findByText('New preview 1')).toBeVisible()
   expect(preview).toHaveBeenCalledTimes(2)
-  const selectors = [
-    screen.getByRole('combobox', { name: 'Group' }),
-    screen.getByRole('combobox', { name: 'Model' }),
-  ]
-  await user.click(selectors[0])
-  expect(screen.queryByRole('option', { name: 'auto' })).not.toBeInTheDocument()
-  await user.click(screen.getByRole('option', { name: 'default' }))
-  await user.click(selectors[1])
+  const keySelect = screen.getByRole('combobox', { name: 'API key' })
+  await user.click(keySelect)
+  await user.click(
+    screen.getByRole('option', { name: 'Detection key · default' })
+  )
+  const modelSelect = screen.getByRole('combobox', { name: 'Model' })
+  await waitFor(() => expect(modelSelect).toBeEnabled())
+  await user.click(modelSelect)
   await user.click(screen.getByRole('option', { name: 'chat-model' }))
   await user.click(screen.getByRole('button', { name: 'Start detection' }))
   await waitFor(() => expect(stream).toBeDefined())
   expect(body).toMatchObject({
+    token_id: 7,
+    model: 'chat-model',
     preview: 'New preview',
     options: { stream: true, parallel: true, relaxed: true, auto_verify: true },
   })
@@ -472,9 +536,9 @@ it('verifies a completed manual sample and refreshes history', async () => {
   vi.spyOn(api, 'get').mockImplementation(async (url) => ({
     data: {
       success: true,
-      data: url.endsWith('/models')
-        ? ['chat-model']
-        : { default: { ratio: 1 } },
+      data: url.endsWith('/keys')
+        ? { items: [{ id: 7, name: 'Detection key', group: 'auto' }], total: 1 }
+        : ['chat-model'],
     },
   }))
   vi.mocked(getFreshAuthHeaders).mockResolvedValue({
@@ -490,7 +554,7 @@ it('verifies a completed manual sample and refreshes history', async () => {
   const fetchRun = vi.fn(
     async () =>
       new Response(
-        `event: sample\ndata: ${JSON.stringify(returned)}\n\nevent: complete\ndata: {}\n\n`,
+        `event: sample\ndata: ${JSON.stringify(returned)}\n\nevent: complete\ndata: {"id":"bound-round","group":"default"}\n\n`,
         { headers: { 'Content-Type': 'text/event-stream' } }
       )
   )
@@ -503,8 +567,10 @@ it('verifies a completed manual sample and refreshes history', async () => {
   await screen.findByText('Preview 1')
   await user.click(screen.getByRole('button', { name: 'Detection settings' }))
   await user.click(screen.getByRole('switch', { name: 'Auto verify' }))
-  await user.click(screen.getByRole('combobox', { name: 'Group' }))
-  await user.click(screen.getByRole('option', { name: 'default' }))
+  const keySelect = screen.getByRole('combobox', { name: 'API key' })
+  await waitFor(() => expect(keySelect).toBeEnabled())
+  await user.click(keySelect)
+  await user.click(screen.getByRole('option', { name: 'Detection key · auto' }))
   const model = screen.getByRole('combobox', { name: 'Model' })
   await waitFor(() => expect(model).toBeEnabled())
   await user.click(model)
@@ -531,4 +597,24 @@ it('verifies a completed manual sample and refreshes history', async () => {
   expect(onHistoryChanged).toHaveBeenCalledTimes(2)
   view.unmount()
   client.clear()
+})
+
+it('offers resample for a failed sample and invokes the handler', async () => {
+  const user = userEvent.setup()
+  const onResample = vi.fn()
+  render(
+    <SampleCard
+      index={2}
+      sample={{
+        ...sample,
+        index: 2,
+        state: 'failed',
+        failure: 'sample_timeout',
+      }}
+      cancelled={false}
+      onResample={onResample}
+    />
+  )
+  await user.click(screen.getByRole('button', { name: 'Resample' }))
+  expect(onResample).toHaveBeenCalledTimes(1)
 })

@@ -1,4 +1,4 @@
-import { ChevronDown, Radio } from 'lucide-react'
+import { ChevronDown, Radio, RefreshCw } from 'lucide-react'
 import { useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { useStickToBottom } from 'use-stick-to-bottom'
@@ -84,6 +84,9 @@ export function SampleCard(props: {
   index: number
   sample?: DetectionSample
   cancelled: boolean
+  resampling?: boolean
+  disabled?: boolean
+  onResample?: () => void
 }) {
   const { t, i18n } = useTranslation()
   const locale = toIntlLocale(i18n.resolvedLanguage || i18n.language)
@@ -206,6 +209,22 @@ export function SampleCard(props: {
               </p>
             )}
           </div>
+        )}
+        {props.onResample && (
+          <Button
+            type='button'
+            variant='outline'
+            size='sm'
+            className='self-start'
+            disabled={props.disabled || props.resampling}
+            onClick={props.onResample}
+          >
+            <RefreshCw
+              aria-hidden='true'
+              className={props.resampling ? 'motion-safe:animate-spin' : undefined}
+            />
+            {props.resampling ? t('Resampling…') : t('Resample')}
+          </Button>
         )}
       </CardContent>
     </Card>

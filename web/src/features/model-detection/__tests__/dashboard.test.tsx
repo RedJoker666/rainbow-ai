@@ -367,8 +367,16 @@ it('changes the drawing history scope independently of the selected drawing targ
         },
       }
     }
-    if (path.endsWith('/groups')) {
-      return { data: { success: true, data: { default: { ratio: 1 } } } }
+    if (path.endsWith('/keys')) {
+      return {
+        data: {
+          success: true,
+          data: {
+            items: [{ id: 1, name: 'Shared key', group: 'default' }],
+            total: 1,
+          },
+        },
+      }
     }
     if (path.endsWith('/presets')) {
       return {
@@ -420,10 +428,18 @@ it('keeps drawing selections localized and displays the completed sample inline'
     finish = resolve
   })
   vi.spyOn(api, 'get').mockImplementation(async (path) => {
-    if (path.endsWith('/groups')) {
-      return { data: { success: true, data: { default: { ratio: 1 } } } }
+    if (path.endsWith('/keys')) {
+      return {
+        data: {
+          success: true,
+          data: {
+            items: [{ id: 1, name: 'Shared key', group: 'default' }],
+            total: 1,
+          },
+        },
+      }
     }
-    if (path.endsWith('/models')) {
+    if (path.endsWith('/key-models')) {
       return { data: { success: true, data: ['drawing-model'] } }
     }
     if (path.endsWith('/presets')) {
@@ -460,9 +476,11 @@ it('keeps drawing selections localized and displays the completed sample inline'
     expect(filter).toHaveTextContent(title)
     expect(await screen.findByText(prompt)).toBeVisible()
     await user.click(
-      screen.getByRole('combobox', { name: zh.translation.Group })
+      screen.getByRole('combobox', { name: zh.translation['API key'] })
     )
-    await user.click(await screen.findByRole('option', { name: 'default' }))
+    await user.click(
+      await screen.findByRole('option', { name: /Shared key/ })
+    )
     await user.click(
       screen.getByRole('combobox', { name: zh.translation.Model })
     )
@@ -481,7 +499,7 @@ it('keeps drawing selections localized and displays the completed sample inline'
     ).toBeVisible()
     expect(post).toHaveBeenCalledWith(
       expect.stringMatching(/drawing\/run$/),
-      { group: 'default', model: 'drawing-model', preset: preset.id },
+      { token_id: 1, model: 'drawing-model', preset: preset.id },
       expect.objectContaining({ timeout: 30_000 })
     )
     finish()

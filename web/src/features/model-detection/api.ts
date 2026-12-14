@@ -18,6 +18,7 @@ const sampleSchema = z.object({
   proof: z.string().optional(),
 })
 export const reportSchema = z.object({
+  round_id: z.string().optional(),
   group: z.string(),
   model: z.string(),
   reference: z.string(),
@@ -40,10 +41,64 @@ export const reportSchema = z.object({
 export type DetectionSample = z.infer<typeof sampleSchema>
 export type DetectionReport = z.infer<typeof reportSchema>
 
+export type DetectionKeyOption = {
+  id: number
+  name: string
+  group: string
+}
+
+export async function getDetectionKeys(signal?: AbortSignal) {
+  const items: DetectionKeyOption[] = []
+  let page = 1
+  let total = 0
+  do {
+    const { data } = await api.get(`${endpoint}/keys`, {
+      params: { p: page, page_size: 100 },
+      signal,
+      disableDuplicate: true,
+    })
+    requireServerSuccess(data)
+    const result = z
+      .object({
+        items: z.array(
+          z.object({
+            id: z.number().int(),
+            name: z.string(),
+            group: z.string(),
+          })
+        ),
+        total: z.number().int().nonnegative(),
+      })
+      .parse(data.data)
+    if (result.items.length === 0) break
+    items.push(...result.items)
+    total = result.total
+    page += 1
+  } while (items.length < total)
+  return { items, total }
+}
+
+export async function getDetectionKeyModels(
+  tokenId: number,
+  signal: AbortSignal
+) {
+  const { data } = await api.get(`${endpoint}/key-models`, {
+    params: { token_id: tokenId },
+    signal,
+    disableDuplicate: true,
+  })
+  requireServerSuccess(data)
+  return z
+    .array(z.string())
+    .parse(data.data)
+    .map((model) => ({ label: model, value: model }))
+}
+
 export async function getDetectionModels(group: string, signal: AbortSignal) {
   const { data } = await api.get(`${endpoint}/models`, {
     params: { group },
     signal,
+    disableDuplicate: true,
   })
   requireServerSuccess(data)
   return z
@@ -67,6 +122,7 @@ const previewSchema = z.object({
 })
 
 type DetectionTarget = { group: string; model: string; preview: string }
+type DetectionRunTarget = { token_id: number; model: string; preview: string }
 
 export async function getDetectionPreview(signal: AbortSignal) {
   const { data } = await api.post(`${endpoint}/challenges`, undefined, {
@@ -91,12 +147,32 @@ export async function verifyDetection(
   return reportSchema.parse(data.data)
 }
 
+export async function rerunDetectionSample(
+  target: DetectionTarget,
+  index: number,
+  relaxed: boolean,
+  roundId: string,
+  signal?: AbortSignal
+) {
+  // Single failed sample re-run inside an existing round; returns the refreshed
+  // sample and, for automatic verification, the recomputed report.
+  const { data } = await api.post(
+    `${endpoint}/sample/rerun`,
+    { ...target, index, relaxed, round_id: roundId },
+    { signal, timeout: 150_000 }
+  )
+  requireServerSuccess(data)
+  return z
+    .object({ sample: sampleSchema, report: reportSchema.optional() })
+    .parse(data.data)
+}
+
 export async function runDetection(
-  target: DetectionTarget & { options: DetectionOptions },
+  target: DetectionRunTarget & { options: DetectionOptions },
   signal: AbortSignal,
   onSample: (sample: DetectionSample) => void,
   onSerial: () => void
-): Promise<DetectionReport | undefined> {
+): Promise<{ report?: DetectionReport; roundId: string; group: string }> {
   const response = await fetch(`${endpoint}/run`, {
     method: 'POST',
     headers: {
@@ -145,9 +221,16 @@ export async function runDetection(
             onSample(sampleSchema.parse(JSON.parse(data.slice(6))))
           }
           if (event === 'event: serial') onSerial()
-          if (event === 'event: complete') return undefined
+          if (event === 'event: complete') {
+            const payload = z
+              .object({ id: z.string(), group: z.string() })
+              .parse(JSON.parse(data.slice(6)))
+            return { roundId: payload.id, group: payload.group }
+          }
           if (event === 'event: report') {
-            return reportSchema.parse(JSON.parse(data.slice(6)))
+            const report = reportSchema.parse(JSON.parse(data.slice(6)))
+            if (!report.round_id) throw new Error('detection_unavailable')
+            return { report, roundId: report.round_id, group: report.group }
           }
         }
         boundary = buffer.indexOf('\n\n')

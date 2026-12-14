@@ -30,12 +30,20 @@ type detectionArtworkCheck struct {
 	Passed bool   `json:"passed"`
 }
 
+type detectionRoundBinding struct {
+	TokenID         int `json:"token_id"`
+	ChannelID       int `json:"channel_id"`
+	ChannelKeyIndex int `json:"channel_key_index"`
+}
+
 type detectionSnapshot struct {
 	Version int                      `json:"version"`
+	Binding *detectionRoundBinding   `json:"binding,omitempty"`
 	Options *detectionOptions        `json:"options,omitempty"`
 	Samples []detectionSampleSummary `json:"samples,omitempty"`
 	Report  *detectionReport         `json:"report,omitempty"`
 	Checks  []detectionArtworkCheck  `json:"checks,omitempty"`
+	Replies []string                 `json:"replies,omitempty"`
 	Elapsed int64                    `json:"elapsed_ms,omitempty"`
 	Prompt  string                   `json:"prompt,omitempty"`
 	Review  []string                 `json:"visual_review,omitempty"`
@@ -329,6 +337,8 @@ func GetModelDetectionHistoryDetail(c *gin.Context) {
 		c.JSON(http.StatusServiceUnavailable, gin.H{"code": "history_unavailable"})
 		return
 	}
+	snapshot.Replies = nil
+	snapshot.Binding = nil
 	common.ApiSuccess(c, gin.H{"round": detail.ModelDetectionSummary, "snapshot": snapshot})
 }
 

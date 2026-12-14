@@ -32,12 +32,14 @@ import dayjs from '@/lib/dayjs'
 import { formatLogQuota, formatTimestampToDate } from '@/lib/format'
 
 import type { UsageLog } from '../data/schema'
+import { getCacheTokenSummary } from '../lib/cache-hit-rate'
 import { formatModelName, logTokenName, parseLogOther } from '../lib/format'
 import {
   getLogTypeConfig,
   isDisplayableLogType,
   isTimingLogType,
 } from '../lib/utils'
+import { CacheTokenDisplay } from './cache-token-display'
 import { ModelBadge, ResponseModelDetails } from './model-badge'
 import { StreamTpsCell, TimingMetricsCell } from './timing-metrics-cell'
 import { useUsageLogsContext } from './usage-logs-provider'
@@ -127,19 +129,15 @@ export function CommonLogMobileCard<TData>(props: {
   const costCell = props.cells.get('quota')
   const contentCell = props.cells.get('content')
   const channelCell = props.cells.get('channel')
-  const cacheRead = other?.cache_tokens || 0
-  const cacheWrite =
-    (other?.cache_creation_tokens_5m || 0) +
-      (other?.cache_creation_tokens_1h || 0) ||
-    other?.cache_creation_tokens ||
-    0
+  const cacheSummary = getCacheTokenSummary(log.prompt_tokens, other)
   const showTokens =
     displayable &&
     props.cells.has('prompt_tokens') &&
     (log.prompt_tokens > 0 ||
       log.completion_tokens > 0 ||
-      cacheRead > 0 ||
-      cacheWrite > 0)
+      cacheSummary.cacheReadTokens != null ||
+      cacheSummary.cacheWriteTokens > 0 ||
+      cacheSummary.hitRate != null)
 
   return (
     <div className='min-w-0 space-y-2.5 text-sm leading-5'>
@@ -302,15 +300,14 @@ export function CommonLogMobileCard<TData>(props: {
               {log.completion_tokens.toLocaleString()}
             </span>
           </span>
-          {cacheRead > 0 && (
-            <span>
-              {t('Cache')} ↓ {cacheRead.toLocaleString()}
-            </span>
-          )}
-          {cacheWrite > 0 && (
-            <span>
-              {t('Cache')} ↑ {cacheWrite.toLocaleString()}
-            </span>
+          {(cacheSummary.cacheReadTokens != null ||
+            cacheSummary.cacheWriteTokens > 0 ||
+            cacheSummary.hitRate != null) && (
+            <CacheTokenDisplay
+              cacheReadTokens={cacheSummary.cacheReadTokens}
+              cacheWriteTokens={cacheSummary.cacheWriteTokens}
+              hitRate={cacheSummary.hitRate}
+            />
           )}
         </div>
       )}

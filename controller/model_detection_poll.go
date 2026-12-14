@@ -94,7 +94,9 @@ func (modelDetectionPollHandler) Run(ctx context.Context, task *model.SystemTask
 				return false
 			}
 			input := detectionRunInput{Group: name.TargetGroup, Model: name.TargetModel, Options: detectionOptions{Auto: true, Relaxed: true}, RetryUpstream: true}
-			return executeFingerprint(step, ctx, user, target, input, detectionChallengeSet{Challenges: challenges}, detector, authorize, nil, func(event string, value any) bool {
+			return executeFingerprint(step, ctx, user, target, input, detectionChallengeSet{Challenges: challenges}, detector, func() (*model.UserBase, *model.Token) {
+				return authorize(), nil
+			}, nil, func(event string, value any) bool {
 				if sample, ok := value.(detectionSampleEvent); event == "sample" && ok && sample.Failure == detectionNoQuota {
 					quotaExhausted = true
 				}

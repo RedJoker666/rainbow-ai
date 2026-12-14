@@ -31,7 +31,8 @@ type detectionOptions struct {
 }
 
 type detectionRunInput struct {
-	Group         string           `json:"group"`
+	TokenID       int              `json:"token_id"`
+	Group         string           `json:"group,omitempty"`
 	Model         string           `json:"model"`
 	Preview       string           `json:"preview"`
 	Options       detectionOptions `json:"options"`
@@ -98,9 +99,10 @@ func decodeDetectionInput(c *gin.Context, limit int64, fields ...string) (map[st
 
 func parseDetectionRun(c *gin.Context) (detectionRunInput, bool) {
 	var input detectionRunInput
-	payload, ok := decodeDetectionInput(c, 16<<10, "group", "model", "preview", "options")
-	if !ok || common.Unmarshal(payload["group"], &input.Group) != nil || common.Unmarshal(payload["model"], &input.Model) != nil ||
-		common.Unmarshal(payload["preview"], &input.Preview) != nil || input.Group == "" || len(input.Group) > 256 || input.Model == "" || len(input.Model) > 1024 {
+	payload, ok := decodeDetectionInput(c, 16<<10, "token_id", "model", "preview", "options")
+	if !ok || common.Unmarshal(payload["token_id"], &input.TokenID) != nil || input.TokenID <= 0 ||
+		common.Unmarshal(payload["model"], &input.Model) != nil ||
+		common.Unmarshal(payload["preview"], &input.Preview) != nil || input.Model == "" || len(input.Model) > 1024 {
 		return input, false
 	}
 	var options map[string]common.RawMessage

@@ -4,7 +4,9 @@ import (
 	"context"
 	"fmt"
 	"net/http"
+	"net/http/httptest"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -20,6 +22,7 @@ import (
 	"github.com/QuantumNous/new-api/service"
 	"github.com/QuantumNous/new-api/setting"
 	"github.com/QuantumNous/new-api/setting/model_setting"
+	"github.com/QuantumNous/new-api/setting/ratio_setting"
 	"github.com/gin-gonic/gin"
 )
 
@@ -208,6 +211,188 @@ func sameDetectionSetting(a, b *string) bool {
 	return *a == *b
 }
 
+type detectionKeyOption struct {
+	ID    int    `json:"id"`
+	Name  string `json:"name"`
+	Group string `json:"group"`
+}
+
+func ModelDetectionKeyOptions(c *gin.Context) {
+	identity, ok := middleware.GetSessionAuthIdentity(c)
+	if !ok {
+		c.JSON(http.StatusUnauthorized, gin.H{"code": "session_required"})
+		return
+	}
+	_, user, err := service.ValidateLoginSession(identity)
+	if err != nil {
+		c.JSON(http.StatusUnauthorized, gin.H{"code": "session_required"})
+		return
+	}
+
+	pageInfo := common.GetPageQuery(c)
+	query := model.DB.WithContext(c.Request.Context()).Model(&model.Token{}).
+		Where("user_id = ? AND status = ?", user.Id, common.TokenStatusEnabled).
+		Where("(expired_time = -1 OR expired_time >= ?)", common.GetTimestamp()).
+		Where("(unlimited_quota = ? OR remain_quota > 0)", true)
+	var total int64
+	if err := query.Count(&total).Error; err != nil {
+		c.JSON(http.StatusServiceUnavailable, gin.H{"code": "detection_unavailable"})
+		return
+	}
+	var options []detectionKeyOption
+	if err := query.Select("id", "name", "group").Order("id DESC").
+		Offset(pageInfo.GetStartIdx()).Limit(pageInfo.GetPageSize()).Find(&options).Error; err != nil {
+		c.JSON(http.StatusServiceUnavailable, gin.H{"code": "detection_unavailable"})
+		return
+	}
+	pageInfo.SetTotal(int(total))
+	pageInfo.SetItems(options)
+	common.ApiSuccess(c, pageInfo)
+}
+
+func detectionTokenGroups(c *gin.Context, userGroup string, token *model.Token) ([]string, bool) {
+	if token == nil || userGroup == "" {
+		return nil, false
+	}
+	if token.Group == "" {
+		return []string{userGroup}, true
+	}
+	if !service.GroupInUserUsableGroups(userGroup, token.Group) || (token.Group != "auto" && !ratio_setting.ContainsGroupRatio(token.Group)) {
+		return nil, false
+	}
+	if token.Group != "auto" {
+		return []string{token.Group}, true
+	}
+	if token.AutoGroups != "" {
+		autoGroups, err := token.GetAutoGroups()
+		if err != nil {
+			return nil, false
+		}
+		common.SetContextKey(c, constant.ContextKeyTokenAutoGroups, autoGroups)
+	}
+	return service.GetRequestAutoGroups(c, userGroup), true
+}
+
+func selectDetectionTarget(ctx context.Context, user *model.UserBase, token *model.Token, modelName string) (modelDetectionTarget, bool) {
+	if token == nil || token.ModelLimitsEnabled && !middleware.TokenModelLimitAllows(token.GetModelLimitsMap(), modelName) {
+		return modelDetectionTarget{}, false
+	}
+	routeContext, _ := gin.CreateTestContext(httptest.NewRecorder())
+	routeContext.Request = httptest.NewRequest(http.MethodPost, "/v1/chat/completions", nil)
+	user.WriteContext(routeContext)
+	if err := middleware.SetupContextForToken(routeContext, token); err != nil {
+		return modelDetectionTarget{}, false
+	}
+	groups, ok := detectionTokenGroups(routeContext, user.Group, token)
+	if !ok || len(groups) == 0 {
+		return modelDetectionTarget{}, false
+	}
+	tokenGroup := token.Group
+	if tokenGroup == "" {
+		tokenGroup = user.Group
+	}
+	common.SetContextKey(routeContext, constant.ContextKeyUsingGroup, tokenGroup)
+	channel, selectedGroup, selectErr := service.SelectChannelForRequest(routeContext, modelName, &service.RetryParam{
+		Ctx: routeContext, TokenGroup: tokenGroup, ModelName: modelName,
+		RequestPath: routeContext.Request.URL.Path, Retry: common.GetPointer(0),
+	})
+	if selectErr != nil || channel == nil {
+		return modelDetectionTarget{}, false
+	}
+	if selectedGroup == "" {
+		selectedGroup = tokenGroup
+	}
+	if !slices.Contains(groups, selectedGroup) {
+		return modelDetectionTarget{}, false
+	}
+	targets, err := detectionTargets(ctx, selectedGroup, modelName)
+	if err != nil {
+		return modelDetectionTarget{}, false
+	}
+	for _, target := range targets[modelName] {
+		if target.channel.Id == channel.Id {
+			return target, true
+		}
+	}
+	return modelDetectionTarget{}, false
+}
+
+func authorizeDetectionToken(identity service.AuthIdentity, tokenID int, target modelDetectionTarget) (*model.UserBase, *model.Token) {
+	_, user, err := service.ValidateLoginSession(identity)
+	if err != nil {
+		return nil, nil
+	}
+	token, err := model.GetTokenByIds(tokenID, user.Id)
+	if err != nil {
+		return nil, nil
+	}
+	if _, err := model.ValidateUserToken(token.GetFullKey()); err != nil || token.ModelLimitsEnabled && !middleware.TokenModelLimitAllows(token.GetModelLimitsMap(), target.model) {
+		return nil, nil
+	}
+	ctx, _ := gin.CreateTestContext(httptest.NewRecorder())
+	groups, ok := detectionTokenGroups(ctx, user.Group, token)
+	if !ok || !slices.Contains(groups, target.group) {
+		return nil, nil
+	}
+	return user, token
+}
+
+func ModelDetectionKeyModels(c *gin.Context) {
+	identity, ok := middleware.GetSessionAuthIdentity(c)
+	if !ok {
+		c.JSON(http.StatusUnauthorized, gin.H{"code": "session_required"})
+		return
+	}
+	_, user, err := service.ValidateLoginSession(identity)
+	if err != nil {
+		c.JSON(http.StatusUnauthorized, gin.H{"code": "session_required"})
+		return
+	}
+	tokenID, err := strconv.Atoi(c.Query("token_id"))
+	if err != nil || tokenID <= 0 {
+		c.JSON(http.StatusBadRequest, gin.H{"code": "invalid_token"})
+		return
+	}
+	token, err := model.GetTokenByIds(tokenID, user.Id)
+	if err != nil {
+		c.JSON(http.StatusForbidden, gin.H{"code": "target_unavailable"})
+		return
+	}
+	if _, err := model.ValidateUserToken(token.GetFullKey()); err != nil {
+		c.JSON(http.StatusForbidden, gin.H{"code": "target_unavailable"})
+		return
+	}
+
+	groups, ok := detectionTokenGroups(c, user.Group, token)
+	if !ok {
+		c.JSON(http.StatusForbidden, gin.H{"code": "target_unavailable"})
+		return
+	}
+
+	limits := token.GetModelLimitsMap()
+	models := make([]string, 0)
+	seen := make(map[string]struct{})
+	for _, group := range groups {
+		targets, err := detectionTargets(c.Request.Context(), group, "")
+		if err != nil {
+			c.JSON(http.StatusServiceUnavailable, gin.H{"code": "detection_unavailable"})
+			return
+		}
+		for name := range targets {
+			if token.ModelLimitsEnabled && !middleware.TokenModelLimitAllows(limits, name) {
+				continue
+			}
+			if _, exists := seen[name]; exists {
+				continue
+			}
+			seen[name] = struct{}{}
+			models = append(models, name)
+		}
+	}
+	slices.Sort(models)
+	common.ApiSuccess(c, models)
+}
+
 func ModelDetectionModels(c *gin.Context) {
 	identity, ok := middleware.GetSessionAuthIdentity(c)
 	if !ok {
@@ -265,7 +450,7 @@ func StartModelDetection(c *gin.Context) {
 		return
 	}
 	input, ok := parseDetectionRun(c)
-	if !ok || !validDetectionTargetNames(input.Group, input.Model) {
+	if !ok || !validDetectionTargetNames("", input.Model) {
 		c.JSON(http.StatusBadRequest, gin.H{"code": "invalid_target"})
 		return
 	}
@@ -274,31 +459,35 @@ func StartModelDetection(c *gin.Context) {
 		c.JSON(http.StatusBadRequest, gin.H{"code": "invalid_preview"})
 		return
 	}
-	group, name := input.Group, input.Model
 	ctx, cancel := context.WithTimeout(c.Request.Context(), detectionRoundTimeout)
 	defer cancel()
 	_, user, err := service.ValidateLoginSession(identity)
-	if err != nil || !service.IsUserSelectableGroup(user.Group, group) {
+	if err != nil {
+		c.JSON(http.StatusUnauthorized, gin.H{"code": "session_required"})
+		return
+	}
+	token, err := model.GetTokenByIds(input.TokenID, user.Id)
+	if err != nil {
 		c.JSON(http.StatusForbidden, gin.H{"code": "target_unavailable"})
 		return
 	}
+	if _, err := model.ValidateUserToken(token.GetFullKey()); err != nil || token.ModelLimitsEnabled && !middleware.TokenModelLimitAllows(token.GetModelLimitsMap(), input.Model) {
+		c.JSON(http.StatusForbidden, gin.H{"code": "target_unavailable"})
+		return
+	}
+	target, ok := selectDetectionTarget(ctx, user, token, input.Model)
+	if !ok || !target.stillAvailable(ctx) {
+		c.JSON(http.StatusForbidden, gin.H{"code": "target_unavailable"})
+		return
+	}
+	input.Group = target.group
+	input.TokenID = token.Id
 	release, status := acquireDetectionRound(ctx, user.Id)
 	if release == nil {
 		c.JSON(status, gin.H{"code": "detection_busy"})
 		return
 	}
 	defer release()
-	targets, err := detectionTargets(ctx, group, name)
-	if err != nil {
-		c.JSON(http.StatusServiceUnavailable, gin.H{"code": "detection_unavailable"})
-		return
-	}
-	candidates := targets[name]
-	if len(candidates) == 0 {
-		c.JSON(http.StatusForbidden, gin.H{"code": "target_unavailable"})
-		return
-	}
-	target := pickDetectionTarget(candidates)
 	detector, err := modeldetection.Load()
 	if err != nil {
 		c.JSON(http.StatusServiceUnavailable, gin.H{"code": "detection_unavailable"})
@@ -336,18 +525,170 @@ func StartModelDetection(c *gin.Context) {
 		c.Writer.Flush()
 		return true
 	}
-	executeFingerprint(ctx, parent, user, target, input, set, detector, func() *model.UserBase {
-		_, current, err := service.ValidateLoginSession(identity)
-		if err != nil || !service.IsUserSelectableGroup(current.Group, group) {
-			return nil
-		}
-		return current
+	executeFingerprint(ctx, parent, user, target, input, set, detector, func() (*model.UserBase, *model.Token) {
+		return authorizeDetectionToken(identity, input.TokenID, target)
 	}, func(roundID string, index int, reply string) string {
 		return roundID + "." + detectionEvidenceProof(identity, input, roundID, index, reply)
 	}, send)
 }
 
-func executeFingerprint(ctx, parent context.Context, user *model.UserBase, target modelDetectionTarget, input detectionRunInput, set detectionChallengeSet, detector *lmfpd.Detector, authorize func() *model.UserBase, proof func(string, int, string) string, send func(string, any) bool) bool {
+// RerunModelDetectionSample re-runs a single failed fingerprint sample inside
+// an existing round, optionally recomputing an automatic report. It backs the
+// per-sample "Resample" action and the polling retry path.
+func RerunModelDetectionSample(c *gin.Context) {
+	identity, ok := middleware.GetSessionAuthIdentity(c)
+	if !ok {
+		c.JSON(http.StatusUnauthorized, gin.H{"code": "session_required"})
+		return
+	}
+	payload, ok := decodeDetectionInput(c, 64<<10, "group", "model", "preview", "index", "relaxed", "round_id")
+	var input detectionRunInput
+	var index int
+	var relaxed bool
+	var roundID string
+	bad := !ok ||
+		common.Unmarshal(payload["group"], &input.Group) != nil ||
+		common.Unmarshal(payload["model"], &input.Model) != nil ||
+		common.Unmarshal(payload["preview"], &input.Preview) != nil ||
+		common.Unmarshal(payload["index"], &index) != nil ||
+		common.Unmarshal(payload["relaxed"], &relaxed) != nil ||
+		common.Unmarshal(payload["round_id"], &roundID) != nil
+	if bad || !validDetectionTargetNames(input.Group, input.Model) || !validDetectionID(roundID) || index < 1 || index > 3 {
+		c.JSON(http.StatusBadRequest, gin.H{"code": "invalid_target"})
+		return
+	}
+	_, user, err := service.ValidateLoginSession(identity)
+	if err != nil || !service.IsUserSelectableGroup(user.Group, input.Group) {
+		c.JSON(http.StatusForbidden, gin.H{"code": "target_unavailable"})
+		return
+	}
+	set, ok := readDetectionPreview(identity, input.Preview)
+	if !ok || set.Challenges[index-1].Prompt == "" {
+		c.JSON(http.StatusBadRequest, gin.H{"code": "invalid_preview"})
+		return
+	}
+	ctx := c.Request.Context()
+	round, err := model.GetOwnedModelDetectionRound(ctx, roundID, user.Id)
+	if err != nil {
+		detectionHistoryError(c, err)
+		return
+	}
+	var snapshot detectionSnapshot
+	if round.Kind != model.DetectionFingerprint || round.TargetGroup != input.Group || round.TargetModel != input.Model ||
+		common.UnmarshalJsonStr(string(round.Snapshot), &snapshot) != nil || snapshot.Options == nil || len(snapshot.Samples) != 3 || snapshot.Binding == nil {
+		c.JSON(http.StatusBadRequest, gin.H{"code": "invalid_target"})
+		return
+	}
+	boundToken, tokenErr := model.GetTokenByIds(snapshot.Binding.TokenID, user.Id)
+	if tokenErr != nil || boundToken == nil {
+		c.JSON(http.StatusForbidden, gin.H{"code": "target_unavailable"})
+		return
+	}
+	validatedToken, validationErr := model.ValidateUserToken(boundToken.GetFullKey())
+	if validationErr != nil || validatedToken == nil || boundToken.ModelLimitsEnabled && !middleware.TokenModelLimitAllows(boundToken.GetModelLimitsMap(), input.Model) {
+		c.JSON(http.StatusForbidden, gin.H{"code": "target_unavailable"})
+		return
+	}
+	input.TokenID = boundToken.Id
+	input.Options = *snapshot.Options
+	input.Options.Relaxed = relaxed
+	if input.Options.Auto && len(snapshot.Replies) != 3 {
+		c.JSON(http.StatusConflict, gin.H{"code": "resample_unavailable"})
+		return
+	}
+	release, status := acquireDetectionRound(ctx, user.Id)
+	if release == nil {
+		c.JSON(status, gin.H{"code": "detection_busy"})
+		return
+	}
+	defer release()
+	targets, err := detectionTargets(ctx, input.Group, input.Model)
+	if err != nil || len(targets[input.Model]) == 0 {
+		c.JSON(http.StatusForbidden, gin.H{"code": "target_unavailable"})
+		return
+	}
+	var target modelDetectionTarget
+	for _, candidate := range targets[input.Model] {
+		if candidate.channel.Id == snapshot.Binding.ChannelID && candidate.keyIndex == snapshot.Binding.ChannelKeyIndex {
+			target = candidate
+			break
+		}
+	}
+	if target.channel == nil || !target.stillAvailable(ctx) {
+		c.JSON(http.StatusForbidden, gin.H{"code": "target_unavailable"})
+		return
+	}
+	challenge := set.Challenges[index-1]
+	sample := detectionSampleEvent{Index: index, State: "running", Prompt: challenge.Prompt, Expected: challenge.ExpectedCount}
+	step, cancel := context.WithTimeout(ctx, detectionSampleTimeout)
+	result := runModelDetectionSample(step, user, boundToken, &target, challenge.Prompt, detectionSampleOptions{
+		stream: input.Options.Stream, relaxed: input.Options.Relaxed, expected: challenge.ExpectedCount,
+	})
+	cancel()
+	sample.Reply = result.reply
+	sample.Parsed = len(lmfpd.ParseNumbers(result.reply))
+	if result.failure != "" {
+		sample.State, sample.Failure = "failed", result.failure
+	} else {
+		sample.State = "returned"
+		sample.Minimum = max(80, (55*sample.Expected+99)/100)
+		sample.Used = sample.Parsed >= sample.Minimum
+		if !input.Options.Auto {
+			sample.Proof = roundID + "." + detectionEvidenceProof(identity, input, roundID, index, result.reply)
+		}
+	}
+	snapshot.Samples[index-1] = detectionSampleSummary{
+		Index: index, State: sample.State, Expected: sample.Expected,
+		Parsed: sample.Parsed, Minimum: sample.Minimum, Used: sample.Used, Failure: sample.Failure,
+	}
+	if len(snapshot.Replies) != 3 {
+		snapshot.Replies = make([]string, 3)
+	}
+	snapshot.Replies[index-1] = sample.Reply
+	hasReturned := slices.ContainsFunc(snapshot.Samples, func(item detectionSampleSummary) bool { return item.State == "returned" })
+	if hasReturned {
+		round.Execution = model.DetectionCompleted
+		if !input.Options.Auto {
+			round.Result, round.VerifyUntil = model.DetectionAwaiting, set.Expires
+		}
+	} else {
+		round.Execution, round.Result = model.DetectionFailed, "no_samples"
+	}
+	if input.Options.Auto {
+		detector, err := modeldetection.Load()
+		if err != nil {
+			c.JSON(http.StatusServiceUnavailable, gin.H{"code": "detection_unavailable"})
+			return
+		}
+		challenges := make([]lmfpd.Challenge, 3)
+		for i, item := range snapshot.Samples {
+			challenges[i] = lmfpd.Challenge{ExpectedCount: item.Expected}
+		}
+		var replies [3]string
+		copy(replies[:], snapshot.Replies)
+		report := scoreDetection(detector, input, detectionChallengeSet{Challenges: challenges}, replies)
+		report.RoundID = roundID
+		snapshot.Report = &report
+		round.Result = report.Status
+		round.HasReport = len(report.Candidates) > 0
+	}
+	data, err := common.Marshal(snapshot)
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"code": "history_unavailable"})
+		return
+	}
+	round.Snapshot = model.LongText(data)
+	round.EndedAt = time.Now().Unix()
+	writeCtx, done := context.WithTimeout(context.WithoutCancel(ctx), 3*time.Second)
+	defer done()
+	if err := model.UpdateModelDetectionRoundResult(writeCtx, round); err != nil {
+		c.JSON(http.StatusServiceUnavailable, gin.H{"code": "history_unavailable"})
+		return
+	}
+	common.ApiSuccess(c, gin.H{"sample": sample, "report": snapshot.Report})
+}
+
+func executeFingerprint(ctx, parent context.Context, user *model.UserBase, target modelDetectionTarget, input detectionRunInput, set detectionChallengeSet, detector *lmfpd.Detector, authorize func() (*model.UserBase, *model.Token), proof func(string, int, string) string, send func(string, any) bool) bool {
 	group, name := input.Group, input.Model
 
 	now := time.Now()
@@ -356,7 +697,10 @@ func executeFingerprint(ctx, parent context.Context, user *model.UserBase, targe
 		TargetGroup: group, TargetModel: name, CreatedAt: now.Unix(),
 		Deadline: now.Add(detectionRoundTimeout + 15*time.Second).Unix(), Execution: model.DetectionRunning,
 	}
-	snapshot := detectionSnapshot{Version: 1, Options: &input.Options, Samples: make([]detectionSampleSummary, 3)}
+	snapshot := detectionSnapshot{Version: 1, Options: &input.Options, Samples: make([]detectionSampleSummary, 3), Replies: make([]string, 3)}
+	if input.TokenID > 0 {
+		snapshot.Binding = &detectionRoundBinding{TokenID: input.TokenID, ChannelID: target.channel.Id, ChannelKeyIndex: target.keyIndex}
+	}
 	for i, challenge := range set.Challenges {
 		snapshot.Samples[i] = detectionSampleSummary{Index: i + 1, State: "queued", Expected: challenge.ExpectedCount}
 	}
@@ -373,6 +717,12 @@ func executeFingerprint(ctx, parent context.Context, user *model.UserBase, targe
 		snapshot.Samples[sample.Index-1] = detectionSampleSummary{
 			Index: sample.Index, State: sample.State, Expected: sample.Expected,
 			Parsed: sample.Parsed, Minimum: sample.Minimum, Used: sample.Used, Failure: sample.Failure,
+		}
+		if len(snapshot.Replies) != 3 {
+			snapshot.Replies = make([]string, 3)
+		}
+		if sample.State == "returned" && sample.Reply != "" {
+			snapshot.Replies[sample.Index-1] = sample.Reply
 		}
 		data, _ := common.Marshal(snapshot)
 		writeCtx, done := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Second)
@@ -421,11 +771,11 @@ func executeFingerprint(ctx, parent context.Context, user *model.UserBase, targe
 		stopMu.Lock()
 		reason := stopReason
 		stopMu.Unlock()
-		current := authorize()
+		current, currentToken := authorize()
 		if reason == "" {
 			if ctx.Err() != nil {
 				reason = detectionTimeout
-			} else if current == nil || !target.stillAvailable(ctx) {
+			} else if current == nil || input.TokenID > 0 && currentToken == nil || !target.stillAvailable(ctx) {
 				reason = "target_unavailable"
 			}
 		}
@@ -450,10 +800,10 @@ func executeFingerprint(ctx, parent context.Context, user *model.UserBase, targe
 			break
 		}
 		run := func() {
-			runSample := func(account *model.UserBase) modelDetectionSampleResult {
+			runSample := func(account *model.UserBase, sampleToken *model.Token) modelDetectionSampleResult {
 				step, end := context.WithTimeout(ctx, detectionSampleTimeout)
 				defer end()
-				return runModelDetectionSample(step, account, &target, sample.Prompt, detectionSampleOptions{
+				return runModelDetectionSample(step, account, sampleToken, &target, sample.Prompt, detectionSampleOptions{
 					stream: input.Options.Stream, relaxed: input.Options.Relaxed, expected: sample.Expected,
 					update: func(reply string, parsed int) {
 						progress := sample
@@ -462,11 +812,11 @@ func executeFingerprint(ctx, parent context.Context, user *model.UserBase, targe
 					},
 				})
 			}
-			result := runSample(current)
-			if result.failure == detectionUpstreamError && input.RetryUpstream && !retried && ctx.Err() == nil {
-				if account := authorize(); account != nil && target.stillAvailable(ctx) {
+			result := runSample(current, currentToken)
+			if (result.failure == detectionUpstreamError || result.failure == detectionTimeout) && input.RetryUpstream && !retried && ctx.Err() == nil {
+				if account, retryToken := authorize(); account != nil && (input.TokenID == 0 || retryToken != nil) && target.stillAvailable(ctx) {
 					retried = true
-					result = runSample(account)
+					result = runSample(account, retryToken)
 				}
 			}
 			sample.Reply = result.reply
@@ -535,7 +885,7 @@ func executeFingerprint(ctx, parent context.Context, user *model.UserBase, targe
 	if snapshot.Report != nil {
 		send("report", snapshot.Report)
 	} else {
-		send("complete", gin.H{"id": round.ID})
+		send("complete", gin.H{"id": round.ID, "group": input.Group})
 	}
 	return round.Execution == model.DetectionCompleted
 }

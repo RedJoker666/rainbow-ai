@@ -94,6 +94,19 @@ func SaveModelDetectionProgress(ctx context.Context, id string, snapshot string)
 		Update("snapshot", snapshot).Error
 }
 
+// UpdateModelDetectionRoundResult refreshes an already terminal round after a
+// follow-up re-sample. It is intentionally not guarded by execution state.
+func UpdateModelDetectionRoundResult(ctx context.Context, round ModelDetectionRound) error {
+	return DB.WithContext(ctx).Model(&ModelDetectionRound{}).
+		Where("id = ?", round.ID).
+		Updates(map[string]any{
+			"execution": round.Execution, "ended_at": round.EndedAt,
+			"result": round.Result, "failure": round.Failure,
+			"snapshot": round.Snapshot, "verify_until": round.VerifyUntil,
+			"has_report": round.HasReport,
+		}).Error
+}
+
 // FinishModelDetectionRound changes an executing round exactly once. The artifact and
 // its public availability flag commit together.
 func FinishModelDetectionRound(ctx context.Context, round ModelDetectionRound, png []byte) (bool, error) {

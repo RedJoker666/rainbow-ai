@@ -203,7 +203,7 @@ export function useDrawingPresets() {
 }
 
 export async function runDrawing(
-  target: { group: string; model: string; preset: string },
+  target: { token_id: number; model: string; preset: string },
   signal: AbortSignal
 ) {
   // The round is queued server-side and returns its id immediately; the caller

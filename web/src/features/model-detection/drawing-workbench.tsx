@@ -2,7 +2,6 @@ import { useQuery } from '@tanstack/react-query'
 import { useEffect, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 
-import { GroupSelector, ModelSelector } from '@/components/model-group-selector'
 import { StatusBadge } from '@/components/status-badge'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent, CardHeader } from '@/components/ui/card'
@@ -14,9 +13,8 @@ import {
   SelectValue,
 } from '@/components/ui/select'
 import { Spinner } from '@/components/ui/spinner'
-import { getUserGroups } from '@/features/playground/api'
 
-import { getDetectionModels } from './api'
+import { getDetectionKeyModels, getDetectionKeys } from './api'
 import {
   getDetectionDetail,
   historyKey,
@@ -33,42 +31,52 @@ export function DrawingWorkbench(props: {
   onHistoryChanged: () => void
 }) {
   const { t } = useTranslation()
-  const [group, setGroup] = useState('')
+  const [keyId, setKeyId] = useState<number>()
   const [model, setModel] = useState('')
   const [preset, setPreset] = useState('')
   const [run, setRun] = useState<DrawingRun>()
   const running = run?.state === 'running'
   const abortRef = useRef<AbortController | null>(null)
-  const groupsQuery = useQuery({
-    queryKey: ['model-detection-groups'],
-    queryFn: getUserGroups,
+  const keysQuery = useQuery({
+    queryKey: ['model-detection-keys'],
+    queryFn: ({ signal }) => getDetectionKeys(signal),
+    staleTime: 30_000,
   })
   const modelsQuery = useQuery({
-    queryKey: ['model-detection-models', group],
-    queryFn: ({ signal }) => getDetectionModels(group, signal),
-    enabled: Boolean(group),
+    queryKey: ['model-detection-key-models', keyId],
+    queryFn: ({ signal }) => getDetectionKeyModels(keyId as number, signal),
+    enabled: keyId !== undefined,
   })
   const presets = useDrawingPresets()
-  const groups =
-    groupsQuery.data?.filter((option) => option.value !== 'auto') ?? []
+  const keys = keysQuery.data?.items ?? []
   const models = modelsQuery.data ?? []
+  const keyItems = keys.map((item) => ({
+    value: String(item.id),
+    label: `${item.name || t('Unnamed key')} · ${item.group || t('Inherited group')}`,
+  }))
+  const selectedKey = keys.find((item) => item.id === keyId)
   const selectedPreset = presets.data?.find((item) => item.id === preset)
   const selectedPrompt =
     selectedPreset?.request_prompt ?? selectedPreset?.prompt ?? ''
   const canStart =
-    groups.some((option) => option.value === group) &&
+    Boolean(selectedKey) &&
     models.some((option) => option.value === model) &&
+    !modelsQuery.isError &&
+    !keysQuery.isError &&
     Boolean(selectedPreset)
   useEffect(() => () => abortRef.current?.abort(), [])
 
   async function start() {
-    if (!canStart || abortRef.current) return
+    if (!canStart || !selectedKey || abortRef.current) return
     const request = new AbortController()
     abortRef.current = request
     const prompt = selectedPrompt
     setRun({ prompt, state: 'running' })
     try {
-      const queued = await runDrawing({ group, model, preset }, request.signal)
+      const queued = await runDrawing(
+        { token_id: selectedKey.id, model, preset },
+        request.signal
+      )
       if (request.signal.aborted) return
       setRun({ prompt, state: 'running', id: queued.id })
       let terminal = false
@@ -122,33 +130,52 @@ export function DrawingWorkbench(props: {
       </p>
       <div className='grid gap-3 sm:grid-cols-2 lg:grid-cols-[minmax(0,1fr)_minmax(0,1fr)_minmax(0,1fr)_auto] lg:items-end'>
         <div className='grid min-w-0 gap-1.5'>
-          <span className='font-medium'>{t('Group')}</span>
-          <GroupSelector
-            ariaLabel={t('Group')}
-            selectedGroup={group}
-            groups={groups}
-            disabled={running || groups.length === 0}
-            className='w-full justify-start px-3'
-            onGroupChange={(value) => {
-              setGroup(value)
+          <span className='font-medium'>{t('API key')}</span>
+          <Select
+            items={keyItems}
+            value={keyId === undefined ? '' : String(keyId)}
+            onValueChange={(value) => {
+              const next = keys.find((item) => String(item.id) === value)
+              setKeyId(next?.id)
               setModel('')
               setRun(undefined)
             }}
-          />
+            disabled={running || keys.length === 0}
+          >
+            <SelectTrigger aria-label={t('API key')} className='w-full'>
+              <SelectValue placeholder={t('Select an API key')} />
+            </SelectTrigger>
+            <SelectContent alignItemWithTrigger={false}>
+              {keyItems.map((item) => (
+                <SelectItem key={item.value} value={item.value}>
+                  {item.label}
+                </SelectItem>
+              ))}
+            </SelectContent>
+          </Select>
         </div>
         <div className='grid min-w-0 gap-1.5'>
           <span className='font-medium'>{t('Model')}</span>
-          <ModelSelector
-            ariaLabel={t('Model')}
-            selectedModel={model}
-            models={models}
-            disabled={running || models.length === 0 || modelsQuery.isError}
-            className='w-full justify-start px-3'
-            onModelChange={(value) => {
-              setModel(value)
+          <Select
+            items={models}
+            value={model}
+            onValueChange={(value) => {
+              setModel(value ?? '')
               setRun(undefined)
             }}
-          />
+            disabled={running || models.length === 0 || modelsQuery.isError}
+          >
+            <SelectTrigger aria-label={t('Model')} className='w-full'>
+              <SelectValue placeholder={t('Select a model')} />
+            </SelectTrigger>
+            <SelectContent alignItemWithTrigger={false}>
+              {models.map((item) => (
+                <SelectItem key={item.value} value={item.value}>
+                  {item.label}
+                </SelectItem>
+              ))}
+            </SelectContent>
+          </Select>
         </div>
         <div className='grid min-w-0 gap-1.5'>
           <span className='font-medium'>{t('Drawing prompt')}</span>
@@ -200,7 +227,7 @@ export function DrawingWorkbench(props: {
           onDetail={props.onComplete}
         />
       )}
-      {(groupsQuery.isError || modelsQuery.isError || presets.isError) && (
+      {(keysQuery.isError || modelsQuery.isError || presets.isError) && (
         <p role='alert'>{t('Could not load detection options.')}</p>
       )}
     </section>

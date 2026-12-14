@@ -274,10 +274,13 @@ export interface LogOtherData {
   cache_tokens?: number
   image_cache_tokens?: number
   billing_tokens?: Record<string, number>
+  cache_write_tokens?: number
   cache_creation_tokens?: number
   cache_creation_tokens_5m?: number
   cache_creation_tokens_1h?: number
   cache_creation_tokens_12h?: number
+  input_tokens_total?: number
+  usage_semantic?: string
   claude?: boolean
   model_ratio?: number
   completion_ratio?: number

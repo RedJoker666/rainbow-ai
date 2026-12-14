@@ -55,6 +55,7 @@ import { useSystemConfigStore } from '@/stores/system-config-store'
 
 import { LOG_TYPE_ALL_VALUE } from '../../constants'
 import type { UsageLog } from '../../data/schema'
+import { getCacheTokenSummary } from '../../lib/cache-hit-rate'
 import {
   formatModelName,
   decodeBillingExprB64,
@@ -73,6 +74,7 @@ import {
   isPerCallBilling,
 } from '../../lib/utils'
 import type { LogOtherData } from '../../types'
+import { CacheTokenDisplay } from '../cache-token-display'
 import { DetailsDialog } from '../dialogs/details-dialog'
 import { LogCostDisplay } from '../log-cost-display'
 import { ModelBadge } from '../model-badge'
@@ -740,36 +742,34 @@ export function useCommonLogsColumns(
 
           const promptTokens = log.prompt_tokens || 0
           const completionTokens = log.completion_tokens || 0
-          if (promptTokens === 0 && completionTokens === 0) {
+          const cacheSummary = getCacheTokenSummary(promptTokens, other)
+          const hasTokens = promptTokens > 0 || completionTokens > 0
+          if (
+            !hasTokens &&
+            cacheSummary.cacheReadTokens == null &&
+            cacheSummary.cacheWriteTokens === 0 &&
+            cacheSummary.hitRate == null
+          ) {
             return <span className='text-muted-foreground text-xs'>-</span>
           }
 
-          const cacheReadTokens = other?.cache_tokens || 0
-          const cacheWrite5m = other?.cache_creation_tokens_5m || 0
-          const cacheWrite1h = other?.cache_creation_tokens_1h || 0
-          const hasSplitCache = cacheWrite5m > 0 || cacheWrite1h > 0
-          const cacheWriteTokens = hasSplitCache
-            ? cacheWrite5m + cacheWrite1h
-            : other?.cache_creation_tokens || 0
-
           return (
             <div className='flex flex-col gap-0.5'>
-              <span className='font-mono text-xs font-medium tabular-nums'>
-                {promptTokens.toLocaleString()} /{' '}
-                {completionTokens.toLocaleString()}
-              </span>
-              {(cacheReadTokens > 0 || cacheWriteTokens > 0) && (
-                <div className='flex items-center gap-1 text-[11px]'>
-                  {cacheReadTokens > 0 && (
-                    <span className='text-muted-foreground/60'>
-                      {t('Cache')}↓ {cacheReadTokens.toLocaleString()}
-                    </span>
-                  )}
-                  {cacheWriteTokens > 0 && (
-                    <span className='text-muted-foreground/60'>
-                      ↑ {cacheWriteTokens.toLocaleString()}
-                    </span>
-                  )}
+              {hasTokens && (
+                <span className='font-mono text-xs font-medium tabular-nums'>
+                  {promptTokens.toLocaleString()} /{' '}
+                  {completionTokens.toLocaleString()}
+                </span>
+              )}
+              {(cacheSummary.cacheReadTokens != null ||
+                cacheSummary.cacheWriteTokens > 0 ||
+                cacheSummary.hitRate != null) && (
+                <div className='flex min-w-0 flex-wrap items-center gap-1 text-[11px]'>
+                  <CacheTokenDisplay
+                    cacheReadTokens={cacheSummary.cacheReadTokens}
+                    cacheWriteTokens={cacheSummary.cacheWriteTokens}
+                    hitRate={cacheSummary.hitRate}
+                  />
                 </div>
               )}
             </div>

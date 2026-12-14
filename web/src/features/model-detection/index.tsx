@@ -5,22 +5,29 @@ import { useTranslation } from 'react-i18next'
 import { toast } from 'sonner'
 
 import { SectionPageLayout } from '@/components/layout'
-import { GroupSelector, ModelSelector } from '@/components/model-group-selector'
 import { Button } from '@/components/ui/button'
 import {
   Collapsible,
   CollapsibleContent,
   CollapsibleTrigger,
 } from '@/components/ui/collapsible'
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from '@/components/ui/select'
 import { Switch } from '@/components/ui/switch'
-import { getUserGroups } from '@/features/playground/api'
 
 import {
-  getDetectionModels,
+  getDetectionKeyModels,
+  getDetectionKeys,
   getDetectionPreview,
   verifyDetection,
   type DetectionOptions,
   runDetection,
+  rerunDetectionSample,
   type DetectionSample,
   type DetectionReport,
 } from './api'
@@ -38,12 +45,18 @@ export function FingerprintWorkbench(
   props: { embedded?: boolean; onHistoryChanged?: () => void } = {}
 ) {
   const { t } = useTranslation()
-  const [group, setGroup] = useState('')
+  const [keyId, setKeyId] = useState<number>()
   const [model, setModel] = useState('')
   const [samples, setSamples] = useState<Record<number, DetectionSample>>({})
   const [report, setReport] = useState<DetectionReport>()
   const [running, setRunning] = useState(false)
   const [verifying, setVerifying] = useState(false)
+  const [resampling, setResampling] = useState<number | null>(null)
+  const [round, setRound] = useState<{
+    id: string
+    group: string
+    options: DetectionOptions
+  }>()
   const [serial, setSerial] = useState(false)
   const [options, setOptions] = useState(defaultOptions)
   const [manual, setManual] = useState<{
@@ -64,13 +77,15 @@ export function FingerprintWorkbench(
     meta: { errorToast: false },
   })
   const preview = previewQuery.data?.preview
-  const busy = running || verifying || previewQuery.isFetching
+  const busy =
+    running || verifying || resampling !== null || previewQuery.isFetching
   const reset = () => {
     setSamples({})
     setReport(undefined)
     setManual(undefined)
     setInterrupted(false)
     setSerial(false)
+    setRound(undefined)
   }
   const regenerate = () => {
     reset()
@@ -104,34 +119,43 @@ export function FingerprintWorkbench(
       props.onHistoryChanged?.()
     }
   }
-  const groupsQuery = useQuery({
-    queryKey: ['model-detection-groups'],
-    queryFn: getUserGroups,
+  const keysQuery = useQuery({
+    queryKey: ['model-detection-keys'],
+    queryFn: ({ signal }) => getDetectionKeys(signal),
+    staleTime: 30_000,
   })
   const modelsQuery = useQuery({
-    queryKey: ['model-detection-models', group],
-    queryFn: ({ signal }) => getDetectionModels(group, signal),
-    enabled: Boolean(group),
+    queryKey: ['model-detection-key-models', keyId],
+    queryFn: ({ signal }) => getDetectionKeyModels(keyId as number, signal),
+    enabled: keyId !== undefined,
   })
-  const groups = groupsQuery.data?.filter((item) => item.value !== 'auto') ?? []
+  const keys = keysQuery.data?.items ?? []
   const models = modelsQuery.data ?? []
+  const keyItems = keys.map((item) => ({
+    value: String(item.id),
+    label: `${item.name || t('Unnamed key')} · ${item.group || t('Inherited group')}`,
+  }))
+  const selectedKey = keys.find((item) => item.id === keyId)
   const canStart =
-    Boolean(preview) &&
+    Boolean(preview && selectedKey) &&
     !busy &&
     !previewQuery.isError &&
-    groups.some((item) => item.value === group) &&
     models.some((item) => item.value === model) &&
     !modelsQuery.isError &&
-    !groupsQuery.isError
+    !keysQuery.isError
   const start = async () => {
-    if (!canStart || !preview || abortRef.current) return
+    if (!canStart || !selectedKey || !preview || abortRef.current) return
     const controller = new AbortController()
     abortRef.current = controller
     setRunning(true)
     reset()
-    const target = { group, model, preview }
+    const target = { token_id: selectedKey.id, model, preview }
     try {
-      const result = await runDetection(
+      const {
+        report: nextReport,
+        roundId,
+        group,
+      } = await runDetection(
         { ...target, options },
         controller.signal,
         (sample) => {
@@ -142,9 +166,10 @@ export function FingerprintWorkbench(
         () => setSerial(true)
       )
       if (!controller.signal.aborted) {
-        setReport(result)
+        setRound({ id: roundId, group, options })
+        if (nextReport) setReport(nextReport)
         if (!options.auto_verify) {
-          setManual({ ...target, relaxed: options.relaxed })
+          setManual({ group, model, preview, relaxed: options.relaxed })
         }
       }
     } catch (error) {
@@ -167,6 +192,35 @@ export function FingerprintWorkbench(
   }
   useEffect(() => () => abortRef.current?.abort(), [])
 
+  const resample = async (index: number) => {
+    if (!round || !preview || busy) return
+    setResampling(index)
+    try {
+      const { sample, report: nextReport } = await rerunDetectionSample(
+        { group: round.group, model, preview },
+        index,
+        round.options.relaxed,
+        round.id
+      )
+      setSamples((current) => ({ ...current, [index]: sample }))
+      if (nextReport) setReport(nextReport)
+      if (!round.options.auto_verify && sample.proof) {
+        setManual({
+          group: round.group,
+          model,
+          preview,
+          relaxed: round.options.relaxed,
+        })
+      }
+      toast.success(t('Sample resampled.'))
+    } catch {
+      toast.error(t('Detection failed'))
+    } finally {
+      setResampling(null)
+      props.onHistoryChanged?.()
+    }
+  }
+
   const workbench = (
     <div className='mx-auto flex w-full max-w-7xl flex-col gap-6'>
       <section className='space-y-4 border-b pb-5'>
@@ -177,38 +231,52 @@ export function FingerprintWorkbench(
         </p>
         <div className='grid gap-3 sm:grid-cols-[minmax(0,1fr)_minmax(0,1fr)_auto] sm:items-end'>
           <div className='grid min-w-0 gap-1.5'>
-            <span className='text-sm font-medium'>{t('Group')}</span>
-            <GroupSelector
-              ariaLabel={t('Group')}
-              selectedGroup={group}
-              groups={groups}
-              disabled={running || verifying || groups.length === 0}
-              className='w-full justify-start px-3 [&_span]:block'
-              onGroupChange={(value) => {
-                setGroup(value)
+            <span className='text-sm font-medium'>{t('API key')}</span>
+            <Select
+              items={keyItems}
+              value={keyId === undefined ? '' : String(keyId)}
+              onValueChange={(value) => {
+                const next = keys.find((item) => String(item.id) === value)
+                setKeyId(next?.id)
                 setModel('')
                 reset()
               }}
-            />
+              disabled={busy || keys.length === 0}
+            >
+              <SelectTrigger aria-label={t('API key')} className='w-full'>
+                <SelectValue placeholder={t('Select an API key')} />
+              </SelectTrigger>
+              <SelectContent alignItemWithTrigger={false}>
+                {keyItems.map((item) => (
+                  <SelectItem key={item.value} value={item.value}>
+                    {item.label}
+                  </SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
           </div>
           <div className='grid min-w-0 gap-1.5'>
             <span className='text-sm font-medium'>{t('Model')}</span>
-            <ModelSelector
-              ariaLabel={t('Model')}
-              selectedModel={model}
-              models={models}
-              disabled={
-                running ||
-                verifying ||
-                models.length === 0 ||
-                modelsQuery.isError
-              }
-              className='w-full justify-start px-3 [&_span]:block'
-              onModelChange={(value) => {
-                setModel(value)
+            <Select
+              items={models}
+              value={model}
+              onValueChange={(value) => {
+                setModel(value ?? '')
                 reset()
               }}
-            />
+              disabled={busy || models.length === 0 || modelsQuery.isError}
+            >
+              <SelectTrigger aria-label={t('Model')} className='w-full'>
+                <SelectValue placeholder={t('Select a model')} />
+              </SelectTrigger>
+              <SelectContent alignItemWithTrigger={false}>
+                {models.map((item) => (
+                  <SelectItem key={item.value} value={item.value}>
+                    {item.label}
+                  </SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
           </div>
           {running ? (
             <Button
@@ -224,12 +292,19 @@ export function FingerprintWorkbench(
             </Button>
           )}
         </div>
-        {group && modelsQuery.isSuccess && models.length === 0 && (
+        {keysQuery.isSuccess && keys.length === 0 && (
           <p role='status' className='text-muted-foreground text-sm'>
-            {t('No supported models are available in this group.')}
+            {t('No API key yet')}
           </p>
         )}
-        {(groupsQuery.isError || modelsQuery.isError) && (
+        {keyId !== undefined &&
+          modelsQuery.isSuccess &&
+          models.length === 0 && (
+            <p role='status' className='text-muted-foreground text-sm'>
+              {t('No detectable models are available for this API key.')}
+            </p>
+          )}
+        {(keysQuery.isError || modelsQuery.isError) && (
           <p role='alert' className='text-destructive text-sm'>
             {t('Could not load detection options.')}
           </p>
@@ -333,6 +408,15 @@ export function FingerprintWorkbench(
                 })
               }
               cancelled={interrupted}
+              resampling={resampling === index}
+              disabled={busy || resampling !== null}
+              onResample={
+                round &&
+                (samples[index]?.state === 'failed' ||
+                  samples[index]?.state === 'stopped')
+                  ? () => void resample(index)
+                  : undefined
+              }
             />
           )
         })}

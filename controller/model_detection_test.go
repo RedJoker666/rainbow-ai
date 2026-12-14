@@ -24,6 +24,7 @@ import (
 	"github.com/QuantumNous/new-api/service"
 	"github.com/QuantumNous/new-api/setting"
 	"github.com/QuantumNous/new-api/setting/config"
+	"github.com/QuantumNous/new-api/setting/operation_setting"
 	"github.com/QuantumNous/new-api/setting/ratio_setting"
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/assert"
@@ -43,8 +44,46 @@ func TestModelDetectionCompleteReply(t *testing.T) {
 	}
 }
 
+func TestDetectionTokenGroupsFollowRelayAuthorizationAndAutoOrder(t *testing.T) {
+	originalMax := setting.GetMaxTokenAutoGroups()
+	originalAutoGroups := setting.AutoGroups2JsonString()
+	originalUsableGroups := setting.UserUsableGroups2JSONString()
+	originalRatios := ratio_setting.GroupRatio2JSONString()
+	require.NoError(t, setting.UpdateMaxTokenAutoGroups("5"))
+	require.NoError(t, setting.UpdateAutoGroupsByJsonString(`["vip","default","unavailable"]`))
+	require.NoError(t, setting.UpdateUserUsableGroupsByJSONString(`{"auto":"Auto","default":"Default","vip":"VIP"}`))
+	require.NoError(t, ratio_setting.UpdateGroupRatioByJSONString(`{"default":1,"vip":1}`))
+	t.Cleanup(func() {
+		require.NoError(t, setting.UpdateMaxTokenAutoGroups(fmt.Sprint(originalMax)))
+		require.NoError(t, setting.UpdateAutoGroupsByJsonString(originalAutoGroups))
+		require.NoError(t, setting.UpdateUserUsableGroupsByJSONString(originalUsableGroups))
+		require.NoError(t, ratio_setting.UpdateGroupRatioByJSONString(originalRatios))
+	})
+
+	ctx, _ := gin.CreateTestContext(httptest.NewRecorder())
+	for _, test := range []struct {
+		name  string
+		token model.Token
+		want  []string
+		ok    bool
+	}{
+		{name: "inherited", token: model.Token{}, want: []string{"default"}, ok: true},
+		{name: "fixed", token: model.Token{Group: "vip"}, want: []string{"vip"}, ok: true},
+		{name: "global auto order", token: model.Token{Group: "auto"}, want: []string{"vip", "default"}, ok: true},
+		{name: "custom auto order", token: model.Token{Group: "auto", AutoGroups: `["default","vip","unavailable"]`}, want: []string{"default", "vip"}, ok: true},
+		{name: "unauthorized fixed group", token: model.Token{Group: "unavailable"}},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			groups, ok := detectionTokenGroups(ctx, "default", &test.token)
+			assert.Equal(t, test.ok, ok)
+			assert.Equal(t, test.want, groups)
+		})
+	}
+}
+
 func TestModelDetectionPinnedRelayAccounting(t *testing.T) {
-	user, _ := setupResponsesWSRequestTest(t)
+	user, token := setupResponsesWSRequestTest(t)
+	require.False(t, token.UnlimitedQuota)
 	require.NoError(t, i18n.Init())
 	previousPrice := ratio_setting.ModelPrice2JSONString()
 	require.NoError(t, ratio_setting.UpdateModelPriceByJSONString(`{"gpt-4o-detection":0.002}`))
@@ -166,18 +205,24 @@ func TestModelDetectionPinnedRelayAccounting(t *testing.T) {
 	require.NoError(t, err)
 	engine := gin.New()
 	engine.GET("/models", middleware.UserAuth(), ModelDetectionModels)
+	engine.GET("/model-detection/keys", middleware.UserAuth(), ModelDetectionKeyOptions)
+	engine.GET("/model-detection/key-models", middleware.UserAuth(), ModelDetectionKeyModels)
 	engine.POST("/run", middleware.UserAuth(), StartModelDetection)
+	engine.POST("/sample/rerun", middleware.UserAuth(), RerunModelDetectionSample)
 	engine.POST("/challenges", middleware.UserAuth(), PreviewModelDetection)
 	engine.POST("/verify", middleware.UserAuth(), VerifyModelDetection)
 	engine.GET("/drawing/presets", middleware.UserAuth(), ModelDetectionDrawingPresets)
 	engine.POST("/drawing/run", middleware.UserAuth(), StartModelDetectionDrawing)
 	engine.GET("/history/:id", middleware.UserAuth(), GetModelDetectionHistoryDetail)
 	engine.GET("/history/:id/artwork", middleware.UserAuth(), GetModelDetectionArtwork)
-	requestAs := func(login *service.AuthBundle, method, path, body string) *httptest.ResponseRecorder {
+	requestAs := func(login *service.AuthBundle, method, path, body string, headers ...[2]string) *httptest.ResponseRecorder {
 		req := httptest.NewRequest(method, path, strings.NewReader(body))
 		req.Header.Set("Authorization", "Bearer "+login.AccessToken)
 		req.Header.Set("X-Auth-Session", login.Session.SID)
 		req.Header.Set("Content-Type", "application/json")
+		for _, header := range headers {
+			req.Header.Set(header[0], header[1])
+		}
 		response := httptest.NewRecorder()
 		engine.ServeHTTP(response, req)
 		return response
@@ -192,6 +237,118 @@ func TestModelDetectionPinnedRelayAccounting(t *testing.T) {
 	}
 	require.NoError(t, common.Unmarshal(options.Body.Bytes(), &listed))
 	assert.Equal(t, []string{"gpt-4o-detection"}, listed.Data)
+
+	optionTokens := make([]model.Token, 101)
+	for i := range optionTokens {
+		optionTokens[i] = model.Token{
+			UserId: user.Id, Key: fmt.Sprintf("fingerprint-option-secret-%03d", i),
+			Name: "Duplicate fingerprint key", Status: common.TokenStatusEnabled,
+			ExpiredTime: -1, RemainQuota: 100,
+		}
+	}
+	require.NoError(t, model.DB.Create(&optionTokens).Error)
+	invalidOwnerToken := model.Token{UserId: user.Id + 1, Key: "fingerprint-option-secret-other-owner", Name: "Other owner", Status: common.TokenStatusEnabled, ExpiredTime: -1, RemainQuota: 100}
+	invalidDisabledToken := model.Token{UserId: user.Id, Key: "fingerprint-option-secret-disabled", Name: "Disabled", Status: common.TokenStatusDisabled, RemainQuota: 100}
+	invalidExpiredToken := model.Token{UserId: user.Id, Key: "fingerprint-option-secret-expired", Name: "Expired", Status: common.TokenStatusEnabled, ExpiredTime: common.GetTimestamp() - 1, RemainQuota: 100}
+	invalidExhaustedToken := model.Token{UserId: user.Id, Key: "fingerprint-option-secret-exhausted", Name: "Exhausted", Status: common.TokenStatusEnabled, ExpiredTime: -1, RemainQuota: 0}
+	invalidTokens := []model.Token{invalidOwnerToken, invalidDisabledToken, invalidExpiredToken, invalidExhaustedToken}
+	require.NoError(t, model.DB.Create(&invalidTokens).Error)
+	optionIDs := make([]int, 0, len(optionTokens)+4)
+	for _, token := range optionTokens {
+		optionIDs = append(optionIDs, token.Id)
+	}
+	for _, invalidToken := range []model.Token{invalidOwnerToken, invalidDisabledToken, invalidExpiredToken, invalidExhaustedToken} {
+		optionIDs = append(optionIDs, invalidToken.Id)
+	}
+	t.Cleanup(func() { require.NoError(t, model.DB.Unscoped().Delete(&model.Token{}, "id IN ?", optionIDs).Error) })
+
+	firstPage := request(http.MethodGet, "/model-detection/keys?p=1&page_size=100", "")
+	require.Equal(t, http.StatusOK, firstPage.Code, firstPage.Body.String())
+	var keyPage struct {
+		Data struct {
+			Total int                  `json:"total"`
+			Items []detectionKeyOption `json:"items"`
+		} `json:"data"`
+	}
+	require.NoError(t, common.Unmarshal(firstPage.Body.Bytes(), &keyPage))
+	assert.Equal(t, 102, keyPage.Data.Total)
+	assert.Len(t, keyPage.Data.Items, 100)
+	assert.NotContains(t, firstPage.Body.String(), "fingerprint-option-secret-")
+	assert.NotContains(t, firstPage.Body.String(), "Other owner")
+	assert.NotContains(t, firstPage.Body.String(), "Disabled")
+	assert.NotContains(t, firstPage.Body.String(), "Expired")
+	assert.NotContains(t, firstPage.Body.String(), "Exhausted")
+	assert.Equal(t, keyPage.Data.Items[0].Name, keyPage.Data.Items[1].Name)
+	assert.NotEqual(t, keyPage.Data.Items[0].ID, keyPage.Data.Items[1].ID)
+	secondPage := request(http.MethodGet, "/model-detection/keys?p=2&page_size=100", "")
+	require.Equal(t, http.StatusOK, secondPage.Code, secondPage.Body.String())
+	require.NoError(t, common.Unmarshal(secondPage.Body.Bytes(), &keyPage))
+	assert.Equal(t, 102, keyPage.Data.Total)
+	assert.Len(t, keyPage.Data.Items, 2)
+	assert.NotContains(t, secondPage.Body.String(), "fingerprint-option-secret-")
+	assert.NotEqual(t, keyPage.Data.Items[0].ID, keyPage.Data.Items[1].ID)
+
+	affinitySetting := operation_setting.GetChannelAffinitySetting()
+	originalAffinitySetting := *affinitySetting
+	originalAffinitySetting.Rules = append([]operation_setting.ChannelAffinityRule(nil), affinitySetting.Rules...)
+	t.Cleanup(func() { *affinitySetting = originalAffinitySetting })
+	affinitySetting.Enabled = true
+	affinitySetting.SwitchOnSuccess = false
+	affinitySetting.Rules = append([]operation_setting.ChannelAffinityRule{{
+		Name: "detection-options-test", ModelRegex: []string{"^gpt-4o-detection$"},
+		PathRegex:   []string{"^/model-detection/key-models$"},
+		KeySources:  []operation_setting.ChannelAffinityKeySource{{Type: "request_header", Key: "X-Detection-Affinity"}},
+		SessionMode: "prefer", IncludeUsingGroup: true, IncludeModelName: true, IncludeRuleName: true,
+	}}, affinitySetting.Rules...)
+	affinityValue := "detection-options-affinity"
+	affinityHeader := [2]string{"X-Detection-Affinity", affinityValue}
+	affinityRequest := httptest.NewRequest(http.MethodGet, "/model-detection/key-models", nil)
+	affinityRequest.Header.Set(affinityHeader[0], affinityHeader[1])
+	affinityContext, _ := gin.CreateTestContext(httptest.NewRecorder())
+	affinityContext.Request = affinityRequest
+	_, found := service.GetPreferredChannelByAffinity(affinityContext, "gpt-4o-detection", "default")
+	assert.False(t, found)
+	service.RecordChannelAffinity(affinityContext, 987654321)
+	keyModels := requestAs(session, http.MethodGet, fmt.Sprintf("/model-detection/key-models?token_id=%d", token.Id), "", affinityHeader)
+	require.Equal(t, http.StatusOK, keyModels.Code, keyModels.Body.String())
+	var keyModelOptions struct {
+		Data []string `json:"data"`
+	}
+	require.NoError(t, common.Unmarshal(keyModels.Body.Bytes(), &keyModelOptions))
+	assert.Equal(t, []string{"gpt-4o-detection"}, keyModelOptions.Data)
+	assert.Zero(t, calls.Load(), "enumerating key models must not call the upstream")
+	affinityCheckRequest := httptest.NewRequest(http.MethodGet, "/model-detection/key-models", nil)
+	affinityCheckRequest.Header.Set(affinityHeader[0], affinityHeader[1])
+	affinityCheckContext, _ := gin.CreateTestContext(httptest.NewRecorder())
+	affinityCheckContext.Request = affinityCheckRequest
+	preferredID, found := service.GetPreferredChannelByAffinity(affinityCheckContext, "gpt-4o-detection", "default")
+	assert.True(t, found, "enumerating key models must not clear channel affinity")
+	assert.Equal(t, 987654321, preferredID)
+	service.ClearCurrentChannelAffinityCache(affinityCheckContext)
+	limitedToken := model.Token{
+		UserId: user.Id, Key: "fingerprint-limited-models", Name: "Limited fingerprint key",
+		Status: common.TokenStatusEnabled, ExpiredTime: -1, RemainQuota: 100,
+		ModelLimitsEnabled: true, ModelLimits: "gpt-4o-detection",
+	}
+	require.NoError(t, model.DB.Create(&limitedToken).Error)
+	optionIDs = append(optionIDs, limitedToken.Id)
+	limitedModels := request(http.MethodGet, fmt.Sprintf("/model-detection/key-models?token_id=%d", limitedToken.Id), "")
+	require.Equal(t, http.StatusOK, limitedModels.Code, limitedModels.Body.String())
+	require.NoError(t, common.Unmarshal(limitedModels.Body.Bytes(), &keyModelOptions))
+	assert.Equal(t, []string{"gpt-4o-detection"}, keyModelOptions.Data)
+	require.NoError(t, model.DB.Model(&limitedToken).Update("model_limits", "other-model").Error)
+	blockedModels := request(http.MethodGet, fmt.Sprintf("/model-detection/key-models?token_id=%d", limitedToken.Id), "")
+	require.Equal(t, http.StatusOK, blockedModels.Code, blockedModels.Body.String())
+	require.NoError(t, common.Unmarshal(blockedModels.Body.Bytes(), &keyModelOptions))
+	assert.Empty(t, keyModelOptions.Data)
+	assert.Zero(t, calls.Load(), "enumerating key models must not call the upstream")
+	invalidKeyModels := request(http.MethodGet, fmt.Sprintf("/model-detection/key-models?token_id=%d", invalidTokens[0].Id), "")
+	assert.Equal(t, http.StatusForbidden, invalidKeyModels.Code)
+	for _, invalidToken := range []model.Token{invalidTokens[1], invalidTokens[2], invalidTokens[3]} {
+		response := request(http.MethodGet, fmt.Sprintf("/model-detection/key-models?token_id=%d", invalidToken.Id), "")
+		assert.Equal(t, http.StatusForbidden, response.Code)
+	}
+
 	preview := request(http.MethodPost, "/challenges", "")
 	require.Equal(t, http.StatusOK, preview.Code, preview.Body.String())
 	var previewResponse struct {
@@ -203,10 +360,27 @@ func TestModelDetectionPinnedRelayAccounting(t *testing.T) {
 	require.NoError(t, common.Unmarshal(preview.Body.Bytes(), &previewResponse))
 	require.Len(t, previewResponse.Data.Challenges, 3)
 	require.Zero(t, calls.Load())
-	runInput := detectionRunInput{Group: "default", Model: "gpt-4o-detection", Preview: previewResponse.Data.Preview, Options: detectionOptions{Auto: true, Relaxed: true}}
-	for _, target := range [][2]string{{"auto", "gpt-4o-detection"}, {"unavailable", "gpt-4o-detection"}, {"default", "missing-model"}, {"default", "text-embedding-3-small"}} {
+	runInput := detectionRunInput{TokenID: token.Id, Model: "gpt-4o-detection", Preview: previewResponse.Data.Preview, Options: detectionOptions{Auto: true, Relaxed: true}}
+	incompatiblePriority := int64(1_000_000)
+	incompatibleChannel := &model.Channel{
+		Name: "detection-incompatible-priority", Type: constant.ChannelTypeAnthropic,
+		Status: common.ChannelStatusEnabled, Group: "default", Models: "gpt-4o-detection",
+		Key: "incompatible-test-key", Priority: &incompatiblePriority,
+	}
+	require.NoError(t, model.DB.Create(incompatibleChannel).Error)
+	require.NoError(t, incompatibleChannel.AddAbilities(model.DB))
+	model.InitChannelCache()
+	incompatibleBody, err := common.Marshal(runInput)
+	require.NoError(t, err)
+	incompatibleResponse := request(http.MethodPost, "/run", string(incompatibleBody))
+	assert.Equal(t, http.StatusForbidden, incompatibleResponse.Code, incompatibleResponse.Body.String())
+	assert.Zero(t, calls.Load(), "an incompatible normally selected channel must not fall back to another target")
+	require.NoError(t, model.DB.Where("channel_id = ?", incompatibleChannel.Id).Delete(&model.Ability{}).Error)
+	require.NoError(t, model.DB.Delete(incompatibleChannel).Error)
+	model.InitChannelCache()
+	for _, modelName := range []string{"missing-model", "text-embedding-3-small"} {
 		invalid := runInput
-		invalid.Group, invalid.Model = target[0], target[1]
+		invalid.Model = modelName
 		body, err := common.Marshal(invalid)
 		require.NoError(t, err)
 		assert.Equal(t, http.StatusForbidden, request(http.MethodPost, "/run", string(body)).Code)
@@ -224,6 +398,9 @@ func TestModelDetectionPinnedRelayAccounting(t *testing.T) {
 	round := request(http.MethodPost, "/run", input)
 	require.Equal(t, http.StatusOK, round.Code, round.Body.String())
 	assert.Equal(t, "text/event-stream; charset=utf-8", round.Header().Get("Content-Type"))
+	assert.NotContains(t, round.Body.String(), token.Key)
+	assert.NotContains(t, round.Body.String(), `"binding"`)
+	assert.NotContains(t, round.Body.String(), fmt.Sprintf(`"token_id":%d`, token.Id))
 	var events []detectionSampleEvent
 	var report detectionReport
 	for frame := range strings.SplitSeq(strings.TrimSpace(round.Body.String()), "\n\n") {
@@ -256,12 +433,27 @@ func TestModelDetectionPinnedRelayAccounting(t *testing.T) {
 	assert.Equal(t, "no_samples", report.Status)
 	assert.True(t, report.EvidenceInsufficient)
 	assert.Equal(t, modeldetection.ReferenceRevision, report.Revision)
+	persistedRound, err := model.GetOwnedModelDetectionRound(context.Background(), report.RoundID, user.Id)
+	require.NoError(t, err)
+	var boundSnapshot detectionSnapshot
+	require.NoError(t, common.UnmarshalJsonStr(string(persistedRound.Snapshot), &boundSnapshot))
+	require.NotNil(t, boundSnapshot.Binding)
+	assert.Equal(t, token.Id, boundSnapshot.Binding.TokenID)
+	assert.Equal(t, channel.Id, boundSnapshot.Binding.ChannelID)
+	assert.Equal(t, 0, boundSnapshot.Binding.ChannelKeyIndex)
+	publicRound := request(http.MethodGet, "/history/"+report.RoundID, "")
+	require.Equal(t, http.StatusOK, publicRound.Code)
+	assert.NotContains(t, publicRound.Body.String(), `"binding"`)
+	assert.NotContains(t, publicRound.Body.String(), fmt.Sprintf(`"token_id":%d`, token.Id))
 	var after model.User
+	var afterToken model.Token
 	require.NoError(t, model.DB.First(&after, user.Id).Error)
+	require.NoError(t, model.DB.First(&afterToken, token.Id).Error)
 	assert.Less(t, after.Quota, 1000000)
+	assert.Equal(t, token.Id, afterToken.Id)
 	assert.Equal(t, 3, int(calls.Load()))
 	fail.Store(true)
-	result := runModelDetectionSample(context.Background(), base, &target, "Return integers", detectionSampleOptions{})
+	result := runModelDetectionSample(context.Background(), base, nil, &target, "Return integers", detectionSampleOptions{})
 	assert.Equal(t, detectionUpstreamError, result.failure)
 	assert.Empty(t, result.reply)
 	require.NoError(t, model.DB.First(&after, user.Id).Error)
@@ -272,6 +464,8 @@ func TestModelDetectionPinnedRelayAccounting(t *testing.T) {
 	for _, entry := range logs {
 		if entry.Type == model.LogTypeConsume {
 			charged += entry.Quota
+			assert.Equal(t, token.Id, entry.TokenId)
+			assert.NotContains(t, entry.Content, token.Key)
 		}
 		assert.NotContains(t, entry.Content, "PRIVATE_UPSTREAM_DETAIL")
 		for _, event := range events {
@@ -357,7 +551,7 @@ func TestModelDetectionPinnedRelayAccounting(t *testing.T) {
 		}
 	}
 	require.Len(t, evidence, 3, streamed.Body.String())
-	verifyBody := gin.H{"group": runInput.Group, "model": runInput.Model, "preview": runInput.Preview, "relaxed": true, "evidence": evidence}
+	verifyBody := gin.H{"group": "default", "model": runInput.Model, "preview": runInput.Preview, "relaxed": true, "evidence": evidence}
 	payload, err := common.Marshal(verifyBody)
 	require.NoError(t, err)
 	secondSession, err := service.CreateLoginSession(user.Id, "password", "127.0.0.1", "detection-second-session")
@@ -433,17 +627,19 @@ func TestModelDetectionPinnedRelayAccounting(t *testing.T) {
 		assert.Equal(t, preset.Prompt, presetEnvelope.Data[i].RequestPrompt)
 	}
 	for _, body := range []string{
-		`{"group":"auto","model":"gpt-4o-detection","preset":"flamingo-bike"}`,
-		`{"group":"default","model":"text-embedding-3-small","preset":"flamingo-bike"}`,
-		`{"group":"default","model":"gpt-4o-detection","preset":"unknown"}`,
-		`{"group":"default","model":"gpt-4o-detection","preset":"flamingo-bike","prompt":"injected"}`,
+		`{"token_id":0,"model":"gpt-4o-detection","preset":"flamingo-bike"}`,
+		fmt.Sprintf(`{"token_id":%d,"model":"text-embedding-3-small","preset":"flamingo-bike"}`, token.Id),
+		fmt.Sprintf(`{"token_id":%d,"model":"gpt-4o-detection","preset":"unknown"}`, token.Id),
+		fmt.Sprintf(`{"token_id":%d,"model":"gpt-4o-detection","preset":"flamingo-bike","prompt":"injected"}`, token.Id),
+		`{"group":"default","model":"gpt-4o-detection","preset":"flamingo-bike"}`,
 	} {
 		assert.GreaterOrEqual(t, request(http.MethodPost, "/drawing/run", body).Code, 400)
 	}
+	assert.Equal(t, http.StatusForbidden, request(http.MethodPost, "/drawing/run", fmt.Sprintf(`{"token_id":%d,"model":"gpt-4o-detection","preset":"flamingo-bike"}`, invalidTokens[0].Id)).Code)
 	assert.EqualValues(t, 9, calls.Load())
 	var beforeDrawing model.User
 	require.NoError(t, model.DB.First(&beforeDrawing, user.Id).Error)
-	const drawingRequest = `{"group":"default","model":"gpt-4o-detection","preset":"flamingo-bike"}`
+	drawingRequest := fmt.Sprintf(`{"token_id":%d,"model":"gpt-4o-detection","preset":"flamingo-bike"}`, token.Id)
 	readDrawingID := func(res *httptest.ResponseRecorder) string {
 		require.Equal(t, http.StatusOK, res.Code, res.Body.String())
 		var envelope struct {
@@ -626,6 +822,81 @@ func TestModelDetectionPinnedRelayAccounting(t *testing.T) {
 	assert.False(t, (modelDetectionPollHandler{}).Enabled())
 	assert.Equal(t, model.SystemTaskStatusFailed, runPoll())
 	assert.EqualValues(t, 20, calls.Load())
+
+	resampleBody, err := common.Marshal(gin.H{
+		"group": "default", "model": runInput.Model, "preview": runInput.Preview,
+		"index": 1, "relaxed": true, "round_id": report.RoundID,
+	})
+	require.NoError(t, err)
+	resampled := request(http.MethodPost, "/sample/rerun", string(resampleBody))
+	require.Equal(t, http.StatusOK, resampled.Code, resampled.Body.String())
+	assert.EqualValues(t, 21, calls.Load(), "resampling must dispatch exactly one request")
+	assert.NotContains(t, resampled.Body.String(), token.Key)
+	assert.NotContains(t, resampled.Body.String(), `"binding"`)
+	var resampledRound model.ModelDetectionRound
+	require.NoError(t, model.DB.First(&resampledRound, "id = ?", report.RoundID).Error)
+	var resampledSnapshot detectionSnapshot
+	require.NoError(t, common.UnmarshalJsonStr(string(resampledRound.Snapshot), &resampledSnapshot))
+	require.NotNil(t, resampledSnapshot.Binding)
+	assert.Equal(t, token.Id, resampledSnapshot.Binding.TokenID)
+	assert.Equal(t, channel.Id, resampledSnapshot.Binding.ChannelID)
+	assert.Equal(t, 0, resampledSnapshot.Binding.ChannelKeyIndex)
+	var resampleLogs []model.Log
+	require.NoError(t, model.LOG_DB.Where("user_id = ? AND type = ?", user.Id, model.LogTypeConsume).Find(&resampleLogs).Error)
+	require.NotEmpty(t, resampleLogs)
+	assert.Equal(t, token.Id, resampleLogs[len(resampleLogs)-1].TokenId)
+	assert.NotContains(t, resampleLogs[len(resampleLogs)-1].Content, token.Key)
+
+	callsBeforeDeniedResamples := calls.Load()
+	foreignOwner := requestAs(adminSession, http.MethodPost, "/sample/rerun", string(resampleBody))
+	assert.NotEqual(t, http.StatusOK, foreignOwner.Code)
+	assert.NotContains(t, foreignOwner.Body.String(), token.Key)
+	assert.NotContains(t, foreignOwner.Body.String(), `"binding"`)
+	assert.Equal(t, callsBeforeDeniedResamples, calls.Load())
+
+	replacementKeyBody, err := common.Marshal(gin.H{
+		"group": "default", "model": runInput.Model, "preview": runInput.Preview,
+		"index": 1, "relaxed": true, "round_id": report.RoundID, "token_id": limitedToken.Id,
+	})
+	require.NoError(t, err)
+	replacementKey := request(http.MethodPost, "/sample/rerun", string(replacementKeyBody))
+	assert.Equal(t, http.StatusBadRequest, replacementKey.Code)
+	assert.Equal(t, callsBeforeDeniedResamples, calls.Load())
+
+	legacySnapshot := resampledSnapshot
+	legacySnapshot.Binding = nil
+	legacyBytes, err := common.Marshal(legacySnapshot)
+	require.NoError(t, err)
+	legacyRound := resampledRound
+	legacyRound.ID = strings.Repeat("c", 32)
+	legacyRound.Snapshot = model.LongText(legacyBytes)
+	require.NoError(t, model.CreateModelDetectionRound(t.Context(), &legacyRound))
+	legacyBody, err := common.Marshal(gin.H{
+		"group": "default", "model": runInput.Model, "preview": runInput.Preview,
+		"index": 1, "relaxed": true, "round_id": legacyRound.ID,
+	})
+	require.NoError(t, err)
+	legacy := request(http.MethodPost, "/sample/rerun", string(legacyBody))
+	assert.Equal(t, http.StatusBadRequest, legacy.Code)
+	assert.Equal(t, callsBeforeDeniedResamples, calls.Load())
+
+	require.NoError(t, model.DB.Model(&token).Updates(map[string]any{
+		"model_limits_enabled": true, "model_limits": "other-model",
+	}).Error)
+	revokedPermission := request(http.MethodPost, "/sample/rerun", string(resampleBody))
+	assert.Equal(t, http.StatusForbidden, revokedPermission.Code)
+	assert.NotContains(t, revokedPermission.Body.String(), token.Key)
+	assert.NotContains(t, revokedPermission.Body.String(), `"binding"`)
+	assert.Equal(t, callsBeforeDeniedResamples, calls.Load())
+	require.NoError(t, model.DB.Model(&token).Updates(map[string]any{
+		"model_limits_enabled": false, "model_limits": "",
+	}).Error)
+
+	require.NoError(t, model.DB.Model(channel).Update("status", common.ChannelStatusManuallyDisabled).Error)
+	disabledTarget := request(http.MethodPost, "/sample/rerun", string(resampleBody))
+	assert.Equal(t, http.StatusForbidden, disabledTarget.Code)
+	assert.Equal(t, callsBeforeDeniedResamples, calls.Load())
+	require.NoError(t, model.DB.Model(channel).Update("status", common.ChannelStatusEnabled).Error)
 }
 
 func TestModelDetectionArtworkValidation(t *testing.T) {
@@ -954,6 +1225,6 @@ func TestModelDetectionRejectsAnonymousSession(t *testing.T) {
 	engine.POST("/challenges", middleware.UserAuth(), PreviewModelDetection)
 	engine.POST("/verify", middleware.UserAuth(), VerifyModelDetection)
 	response := httptest.NewRecorder()
-	engine.ServeHTTP(response, httptest.NewRequest("POST", "/run", strings.NewReader(`{"group":"default","model":"gpt-4o"}`)))
+	engine.ServeHTTP(response, httptest.NewRequest("POST", "/run", strings.NewReader(`{"token_id":1,"model":"gpt-4o"}`)))
 	assert.Equal(t, http.StatusUnauthorized, response.Code)
 }
