@@ -85,7 +85,7 @@ export default defineConfig(({ envMode }) => {
     performance: {
       // Remove console in production
       removeConsole: isProd ? ['log'] : false,
-      buildCache: false,
+      buildCache: true,
     },
     tools: {
       rspack: {
