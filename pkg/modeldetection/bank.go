@@ -25,6 +25,9 @@ const ReferenceRevision = "dbd87fdc57e20a7f4409e54f24009154968ee680"
 // containing unified_bank.json, shared_detector.bin and manifest.json.
 const referenceDirEnv = "MODEL_DETECTION_REFERENCE_DIR"
 
+// defaultReferenceDir is the optional persistent reference directory inside a deployment.
+const defaultReferenceDir = "/data/model-detection-reference"
+
 var referenceFileNames = []string{"unified_bank.json", "shared_detector.bin"}
 
 type referenceManifest struct {
@@ -43,7 +46,7 @@ func Revision() string {
 }
 
 var Load = sync.OnceValues(func() (*lmfpd.Detector, error) {
-	dir := strings.TrimSpace(os.Getenv(referenceDirEnv))
+	dir := referenceDir()
 	if dir == "" {
 		return load(assets)
 	}
@@ -54,6 +57,17 @@ var Load = sync.OnceValues(func() (*lmfpd.Detector, error) {
 	loadedReferenceRevision = revision
 	return detector, nil
 })
+
+func referenceDir() string {
+	dir := strings.TrimSpace(os.Getenv(referenceDirEnv))
+	if dir == "" {
+		dir = defaultReferenceDir
+	}
+	if stat, err := os.Stat(dir); err == nil && stat.IsDir() {
+		return dir
+	}
+	return ""
+}
 
 func load(source fs.FS) (*lmfpd.Detector, error) {
 	dir, err := os.MkdirTemp("", "rainbow-model-detection-")

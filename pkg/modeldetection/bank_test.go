@@ -90,6 +90,15 @@ func TestLoadReferenceDirUsesManifestRevision(t *testing.T) {
 	assert.Equal(t, "external-test-rev", revision)
 }
 
+func TestReferenceDirUsesExistingDirectoryOnly(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv(referenceDirEnv, dir)
+	assert.Equal(t, dir, referenceDir())
+
+	t.Setenv(referenceDirEnv, filepath.Join(dir, "missing"))
+	assert.Equal(t, "", referenceDir())
+}
+
 type emptyAssets struct{}
 
 func (emptyAssets) Open(string) (fs.File, error) { return nil, fs.ErrNotExist }
