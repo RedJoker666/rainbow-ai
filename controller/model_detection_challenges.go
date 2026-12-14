@@ -234,7 +234,7 @@ func scoreDetection(detector *lmfpd.Detector, input detectionRunInput, set detec
 			outputs = append(outputs, lmfpd.Output{Text: reply, ExpectedCount: expected})
 		}
 	}
-	report := detectionReport{Group: input.Group, Model: input.Model, Reference: detector.BuiltAt(), Revision: modeldetection.ReferenceRevision, Status: "no_samples", EvidenceInsufficient: true, Used: len(outputs)}
+	report := detectionReport{Group: input.Group, Model: input.Model, Reference: detector.BuiltAt(), Revision: modeldetection.Revision(), Status: "no_samples", EvidenceInsufficient: true, Used: len(outputs)}
 	if len(outputs) > 0 {
 		analysis, err := detector.Analyze(outputs, !input.Options.Relaxed)
 		if err != nil || analysis == nil {

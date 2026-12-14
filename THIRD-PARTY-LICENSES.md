@@ -356,7 +356,7 @@ For more information, please refer to https://unlicense.org/
 
 ## Dubias SDK and Reference Bank
 
-The Dubias Go SDK and bundled reference assets are from [Dubias at `f5eab0c409da9a8253b311f84d742cb5b993cd48`](https://github.com/Ikaleio/dubias/tree/f5eab0c409da9a8253b311f84d742cb5b993cd48).
+The Dubias Go SDK and bundled reference assets are from [Dubias at `dbd87fdc57e20a7f4409e54f24009154968ee680`](https://github.com/Ikaleio/dubias/tree/dbd87fdc57e20a7f4409e54f24009154968ee680).
 
 MIT License
 

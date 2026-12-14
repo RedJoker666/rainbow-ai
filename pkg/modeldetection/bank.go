@@ -11,19 +11,48 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 
 	lmfpd "github.com/Ikaleio/dubias/sdk/go"
+	"github.com/QuantumNous/new-api/common"
 )
 
-// ReferenceRevision is the upstream commit of both bundled assets.
-const ReferenceRevision = "f5eab0c409da9a8253b311f84d742cb5b993cd48"
+// ReferenceRevision is the upstream commit of the embedded fallback bank.
+const ReferenceRevision = "dbd87fdc57e20a7f4409e54f24009154968ee680"
+
+// referenceDirEnv lets an operator override the embedded bank with a directory
+// containing unified_bank.json, shared_detector.bin and manifest.json.
+const referenceDirEnv = "MODEL_DETECTION_REFERENCE_DIR"
+
+var referenceFileNames = []string{"unified_bank.json", "shared_detector.bin"}
+
+type referenceManifest struct {
+	Revision string            `json:"revision"`
+	Files    map[string]string `json:"files"`
+}
 
 //go:embed data/*.gz
 var assets embed.FS
 
+var loadedReferenceRevision = ReferenceRevision
+
+// Revision returns the revision of the reference bank currently loaded in memory.
+func Revision() string {
+	return loadedReferenceRevision
+}
+
 var Load = sync.OnceValues(func() (*lmfpd.Detector, error) {
-	return load(assets)
+	dir := strings.TrimSpace(os.Getenv(referenceDirEnv))
+	if dir == "" {
+		return load(assets)
+	}
+	detector, revision, err := loadReferenceDir(dir)
+	if err != nil {
+		return nil, err
+	}
+	loadedReferenceRevision = revision
+	return detector, nil
 })
 
 func load(source fs.FS) (*lmfpd.Detector, error) {
@@ -33,8 +62,8 @@ func load(source fs.FS) (*lmfpd.Detector, error) {
 	}
 	defer os.RemoveAll(dir)
 	for name, hash := range map[string]string{
-		"unified_bank.json":   "3f3c96dad8121ae6d3712f557cdfce074b1278422254f71ca130731f3afafd9d",
-		"shared_detector.bin": "2c13360ffcf0aeb7f7bfbd5174a13e372e0c225646324f68020aca78b1372df9",
+		"unified_bank.json":   "b0b76b0c7b192b7e8a3fea3becb1245fd321e0f2c7c5e90215a7861d90690845",
+		"shared_detector.bin": "0dd5c242c23eeda1b936e200faaf665e54fca95e2787065127c005e6dd346236",
 	} {
 		archive, err := source.Open("data/" + name + ".gz")
 		if err != nil {
@@ -50,18 +79,87 @@ func load(source fs.FS) (*lmfpd.Detector, error) {
 	return lmfpd.Load(context.Background(), lmfpd.LoadOptions{Sources: []string{dir}})
 }
 
+func loadReferenceDir(dir string) (*lmfpd.Detector, string, error) {
+	manifest, err := verifyReferenceDir(dir)
+	if err != nil {
+		return nil, "", err
+	}
+	tempDir, err := os.MkdirTemp("", "rainbow-model-detection-")
+	if err != nil {
+		return nil, "", err
+	}
+	defer os.RemoveAll(tempDir)
+	for _, name := range referenceFileNames {
+		source, err := os.Open(filepath.Join(dir, name))
+		if err != nil {
+			return nil, "", fmt.Errorf("invalid detector asset %s: %w", name, err)
+		}
+		err = copyVerifiedAsset(source, filepath.Join(tempDir, name), manifest.Files[name])
+		_ = source.Close()
+		if err != nil {
+			return nil, "", fmt.Errorf("invalid detector asset %s: %w", name, err)
+		}
+	}
+	detector, err := lmfpd.Load(context.Background(), lmfpd.LoadOptions{Sources: []string{tempDir}})
+	if err != nil {
+		return nil, "", err
+	}
+	return detector, manifest.Revision, nil
+}
+
+func verifyReferenceDir(dir string) (referenceManifest, error) {
+	var manifest referenceManifest
+	body, err := os.ReadFile(filepath.Join(dir, "manifest.json"))
+	if err != nil {
+		return manifest, fmt.Errorf("read reference manifest: %w", err)
+	}
+	if err := common.Unmarshal(body, &manifest); err != nil {
+		return manifest, fmt.Errorf("parse reference manifest: %w", err)
+	}
+	manifest.Revision = strings.TrimSpace(manifest.Revision)
+	if manifest.Revision == "" {
+		return manifest, fmt.Errorf("reference manifest missing revision")
+	}
+	for _, name := range referenceFileNames {
+		expected := strings.ToLower(strings.TrimSpace(manifest.Files[name]))
+		if len(expected) != sha256.Size*2 {
+			return manifest, fmt.Errorf("reference manifest missing digest for %s", name)
+		}
+		manifest.Files[name] = expected
+		file, err := os.Open(filepath.Join(dir, name))
+		if err != nil {
+			return manifest, fmt.Errorf("invalid detector asset %s: %w", name, err)
+		}
+		hash := sha256.New()
+		written, copyErr := io.Copy(hash, io.LimitReader(file, maxAssetBytes+1))
+		_ = file.Close()
+		if copyErr != nil {
+			return manifest, fmt.Errorf("invalid detector asset %s: %w", name, copyErr)
+		}
+		if written > maxAssetBytes || fmt.Sprintf("%x", hash.Sum(nil)) != expected {
+			return manifest, fmt.Errorf("invalid detector asset %s: reference checksum mismatch", name)
+		}
+	}
+	return manifest, nil
+}
+
 func unpack(archive io.Reader, path, expected string) error {
 	reader, err := gzip.NewReader(archive)
 	if err != nil {
 		return err
 	}
 	defer reader.Close()
+	return copyVerifiedAsset(reader, path, expected)
+}
+
+const maxAssetBytes = 32 << 20
+
+func copyVerifiedAsset(reader io.Reader, path, expected string) error {
 	file, err := os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
 	if err != nil {
 		return err
 	}
 	hash := sha256.New()
-	const maxAssetBytes = 32 << 20
 	written, err := io.Copy(io.MultiWriter(file, hash), io.LimitReader(reader, maxAssetBytes+1))
 	closeErr := file.Close()
 	if err != nil {
