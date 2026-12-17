@@ -16,17 +16,32 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-import { act, cleanup, render, screen, waitFor } from '@testing-library/react'
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
+import {
+  act,
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+  within,
+} from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import type { ReactNode } from 'react'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 
 import * as authApi from '@/features/auth/api'
 import type { SystemStatus } from '@/features/auth/types'
+import { DEFAULT_LOGO } from '@/lib/constants'
+import { MODEL_PROVIDERS } from '@/lib/model-provider'
+import { useSystemConfigStore } from '@/stores/system-config-store'
 
 import { SignIn } from '../index'
 
-const authState = vi.hoisted(() => ({ status: null as SystemStatus | null }))
+const authState = vi.hoisted(() => ({
+  status: null as SystemStatus | null,
+  scene: undefined as 'rainbow' | undefined,
+}))
 
 const turnstileRender = vi.fn(
   (element: HTMLElement, _options: Record<string, unknown>) => {
@@ -41,11 +56,7 @@ vi.mock('@tanstack/react-router', () => ({
       {props.children}
     </a>
   ),
-  useSearch: () => ({ redirect: undefined }),
-}))
-
-vi.mock('@/features/auth/auth-layout', () => ({
-  AuthLayout: (props: { children: ReactNode }) => <div>{props.children}</div>,
+  useSearch: () => ({ redirect: undefined, scene: authState.scene }),
 }))
 
 vi.mock('@/features/auth/components/terms-footer', () => ({
@@ -64,10 +75,15 @@ vi.mock('@/hooks/use-status', () => ({
 
 function renderSignIn(status: SystemStatus = authState.status ?? {}) {
   authState.status = status
-  return render(<SignIn />)
+  return render(
+    <QueryClientProvider client={new QueryClient()}>
+      <SignIn />
+    </QueryClientProvider>
+  )
 }
 
 beforeEach(() => {
+  useSystemConfigStore.setState({ loading: false })
   authState.status = {
     register_enabled: true,
     turnstile_check: true,
@@ -80,8 +96,11 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup()
+  useSystemConfigStore.setState(useSystemConfigStore.getInitialState())
+  localStorage.removeItem('system-config-storage')
   delete window.turnstile
   authState.status = null
+  authState.scene = undefined
   vi.restoreAllMocks()
 })
 
@@ -216,4 +235,150 @@ it('submits the Turnstile token after the user completes the flexible challenge'
       passwordEncryptionEnabled: false,
     })
   )
+})
+
+const scenes = [
+  { scene: undefined, artwork: '.planet-scene' },
+  { scene: 'rainbow' as const, artwork: '.rainbow-scene' },
+]
+
+it.each(scenes)(
+  'loops the full provider list in the same order on $artwork',
+  ({ scene }) => {
+    authState.scene = scene
+    const { container } = renderSignIn({})
+    const brands = MODEL_PROVIDERS.map(
+      (provider) => provider.label ?? provider.name
+    )
+    const labels = Array.from(
+      container.querySelectorAll('.provider-logos-track [role="img"]'),
+      (icon) => icon.getAttribute('aria-label')
+    )
+    const firstPass = labels.slice(0, brands.length)
+    for (const brand of brands) {
+      expect(firstPass).toContainEqual(expect.stringContaining(brand))
+    }
+    expect(labels.slice(brands.length)).toEqual(firstPass)
+  }
+)
+
+it('identifies the supplier and model on hover and hides the name when leaving', async () => {
+  const user = userEvent.setup()
+  renderSignIn({})
+
+  for (const name of [
+    'Anthropic · Claude',
+    'Google · Gemini',
+    'xAI · Grok',
+    'DeepSeek',
+  ]) {
+    const logo = screen.getByRole('img', { name })
+    await user.hover(logo)
+    expect(await screen.findByRole('tooltip')).toHaveTextContent(name)
+    await user.unhover(logo)
+    await waitFor(() => expect(screen.queryByRole('tooltip')).toBeNull())
+  }
+})
+
+it.each(scenes)(
+  'shows the configured brand and sign-in form with keyboard motion controls on $artwork',
+  async ({ scene, artwork }) => {
+    const user = userEvent.setup()
+    authState.scene = scene
+    useSystemConfigStore.getState().setConfig({ systemName: 'Studio-2' })
+    const { container } = renderSignIn({})
+    expect(container.querySelector(artwork)).toBeVisible()
+    expect(screen.getByRole('link', { name: 'Studio-2' })).toBeVisible()
+    expect(
+      screen.getByRole('textbox', { name: 'Username or Email' })
+    ).toBeVisible()
+    expect(screen.getByRole('button', { name: 'Sign in' })).toBeEnabled()
+    const resume = screen.getByRole('button', { name: 'Resume animation' })
+    const page = container.querySelector('.sign-in-page')
+    expect(page).toHaveAttribute('data-paused', 'true')
+    resume.focus()
+    await user.keyboard('{Enter}')
+    expect(page).toHaveAttribute('data-paused', 'false')
+    expect(
+      screen.getByRole('button', { name: 'Pause animation' })
+    ).toHaveFocus()
+    await user.keyboard(' ')
+    expect(page).toHaveAttribute('data-paused', 'true')
+    expect(
+      screen.getByRole('button', { name: 'Resume animation' })
+    ).toHaveFocus()
+  }
+)
+
+it('keeps keyboard navigation, password manager hints and password masking when pasting credentials', async () => {
+  const user = userEvent.setup()
+  renderSignIn({})
+  const username = screen.getByRole('textbox', { name: 'Username or Email' })
+  const password = screen.getByLabelText('Password')
+  expect(username).toHaveAttribute('autocomplete', 'username')
+  expect(password).toHaveAttribute('autocomplete', 'current-password')
+  await user.click(username)
+  await user.paste('alice')
+  await user.tab()
+  expect(password).toHaveFocus()
+  await user.paste('test passphrase')
+  expect(password).toHaveValue('test passphrase')
+  expect(password).toHaveAttribute('type', 'password')
+  await user.click(screen.getByRole('button', { name: 'Show password' }))
+  expect(password).toHaveAttribute('type', 'text')
+  await user.click(screen.getByRole('button', { name: 'Hide password' }))
+  expect(password).toHaveAttribute('type', 'password')
+})
+
+it('updates the home link logo, site name and welcome text without clearing form input', async () => {
+  const user = userEvent.setup()
+  useSystemConfigStore.setState({ loading: true })
+  renderSignIn({})
+  expect(screen.queryByText('Log in to New API')).not.toBeInTheDocument()
+  const username = screen.getByRole('textbox', { name: 'Username or Email' })
+  await user.type(username, 'alice')
+
+  for (const name of ['RainbowAI', 'Studio-2']) {
+    const src = `/brands/${name}.png`
+    act(() => {
+      useSystemConfigStore.getState().setConfig({ systemName: name, logo: src })
+      useSystemConfigStore.setState({ loading: false, loadedLogoUrl: src })
+    })
+    const home = screen.getByRole('link', { name })
+    expect(home).toHaveAttribute('href', '/')
+    expect(within(home).getByRole('presentation')).toHaveAttribute('src', src)
+    expect(screen.getByText(`Log in to ${name}`)).toBeVisible()
+    expect(
+      screen.getByRole('textbox', { name: 'Username or Email' })
+    ).toHaveValue('alice')
+  }
+})
+
+it('truncates a long site name and keeps the language menu accessible', async () => {
+  const user = userEvent.setup()
+  const name = 'RainbowAI International Research and Development Platform'
+  useSystemConfigStore.getState().setConfig({ systemName: name })
+  renderSignIn({})
+
+  const home = screen.getByRole('link', { name })
+  expect(home).toHaveClass('min-w-0')
+  expect(within(home).getByTitle(name)).toHaveClass('truncate')
+  const languages = screen.getByRole('button', { name: 'Change language' })
+  await user.click(languages)
+  expect(await screen.findByRole('menu')).toBeVisible()
+  expect(languages).toHaveAttribute('aria-expanded', 'true')
+})
+
+it('uses the system logo if the configured image fails and accepts a later replacement', () => {
+  useSystemConfigStore
+    .getState()
+    .setConfig({ logo: '/missing.svg', systemName: 'My Portal' })
+  renderSignIn({})
+  const logo = within(
+    screen.getByRole('link', { name: 'My Portal' })
+  ).getByRole('presentation')
+  fireEvent.error(logo)
+  expect(logo).toHaveAttribute('src', DEFAULT_LOGO)
+  act(() => useSystemConfigStore.getState().setConfig({ logo: '/updated.svg' }))
+  expect(logo).toHaveAttribute('src', '/updated.svg')
 })

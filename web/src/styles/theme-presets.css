@@ -426,10 +426,13 @@ For commercial licensing, please contact support@quantumnous.com
  *   - `anthropic`: warm cream surfaces are a brand choice, NOT a primary-mix
  *     derivation (the Anthropic system deliberately uses warm neutrals for
  *     cards/borders rather than tinting them with the clay accent).
+ *   - `rainbowai`: surfaces are tuned together for light and dark mode.
  *   - `simple-large`: keeps intentionally neutral, high-contrast surfaces. */
 [data-theme-preset]:not([data-theme-preset='default']):not(
-  [data-theme-preset='anthropic']
-):not([data-theme-preset='simple-large']) {
+    [data-theme-preset='anthropic']
+  ):not([data-theme-preset='simple-large']):not(
+    [data-theme-preset='rainbowai']
+  ) {
   --card: color-mix(in oklch, var(--primary) 3%, var(--background));
   --popover: color-mix(in oklch, var(--primary) 5%, var(--background));
   --muted: color-mix(in oklch, var(--primary) 7%, var(--background));
@@ -454,7 +457,9 @@ For commercial licensing, please contact support@quantumnous.com
 .dark
   [data-theme-preset]:not([data-theme-preset='default']):not(
     [data-theme-preset='anthropic']
-  ):not([data-theme-preset='simple-large']) {
+  ):not([data-theme-preset='simple-large']):not(
+    [data-theme-preset='rainbowai']
+  ) {
   --card: color-mix(in oklch, var(--primary) 8%, var(--background));
   --popover: color-mix(in oklch, var(--primary) 12%, var(--background));
   --muted: color-mix(in oklch, var(--primary) 12%, var(--background));
@@ -610,6 +615,107 @@ For commercial licensing, please contact support@quantumnous.com
 
   --skeleton-base: oklch(0.305 0.004 60);
   --skeleton-highlight: oklch(0.41 0.004 60);
+}
+
+/* ── RainbowAI ────────────────────────────────────────────────────────── */
+[data-theme-preset='rainbowai'] {
+  --background: oklch(0.985 0.006 260);
+  --foreground: oklch(0.235 0.022 263);
+  --card: oklch(1 0 0);
+  --card-foreground: oklch(0.235 0.022 263);
+  --popover: oklch(1 0 0);
+  --popover-foreground: oklch(0.235 0.022 263);
+
+  --primary: oklch(0.56 0.17 263);
+  --primary-foreground: oklch(1 0 0);
+  --secondary: oklch(0.95 0.015 268);
+  --secondary-foreground: oklch(0.36 0.08 263);
+  --muted: oklch(0.965 0.008 260);
+  --muted-foreground: oklch(0.47 0.032 263);
+  --accent: color-mix(in oklch, var(--primary) 12%, var(--background));
+  --accent-foreground: oklch(0.235 0.022 263);
+
+  --success: oklch(0.596 0.145 163.225);
+  --success-foreground: oklch(0.985 0 0);
+  --warning: oklch(0.681 0.162 75.834);
+  --warning-foreground: oklch(0.145 0 0);
+  --info: oklch(0.588 0.158 241.966);
+  --info-foreground: oklch(0.985 0 0);
+  --neutral: oklch(0.708 0 0);
+  --neutral-foreground: oklch(0.145 0 0);
+
+  --border: oklch(0.91 0.012 263);
+  --input: oklch(0.91 0.012 263);
+  --ring: oklch(0.64 0.15 263);
+  --chart-1: oklch(0.53 0.16 263);
+  --chart-2: oklch(0.59 0.15 245);
+  --chart-3: oklch(0.6 0.13 283);
+  --chart-4: oklch(0.62 0.12 224);
+  --chart-5: oklch(0.61 0.12 311);
+  --overview-accent-1: var(--chart-1);
+  --overview-accent-2: var(--chart-2);
+  --overview-accent-3: var(--chart-3);
+  --sidebar: color-mix(in oklch, var(--primary) 3%, var(--background));
+  --sidebar-foreground: oklch(0.235 0.022 263);
+  --sidebar-primary: oklch(0.56 0.17 263);
+  --sidebar-primary-foreground: oklch(1 0 0);
+  --sidebar-accent: color-mix(in oklch, var(--primary) 12%, var(--background));
+  --sidebar-accent-foreground: oklch(0.4 0.12 263);
+  --sidebar-border: oklch(0.91 0.012 263);
+  --sidebar-ring: oklch(0.56 0.17 263);
+
+  --skeleton-base: oklch(0.955 0.012 263);
+  --skeleton-highlight: oklch(0.98 0.008 263);
+  --radius: 1rem;
+}
+.dark [data-theme-preset='rainbowai'] {
+  --background: oklch(0.19 0.027 263);
+  --foreground: oklch(0.94 0.012 258);
+  --card: oklch(0.235 0.03 261);
+  --card-foreground: oklch(0.94 0.012 258);
+  --popover: oklch(0.255 0.035 263);
+  --popover-foreground: oklch(0.94 0.012 258);
+
+  --primary: oklch(0.58 0.16 263);
+  --primary-foreground: oklch(1 0 0);
+  --secondary: oklch(0.31 0.045 275);
+  --secondary-foreground: oklch(0.9 0.035 270);
+  --muted: oklch(0.27 0.035 263);
+  --muted-foreground: oklch(0.74 0.035 263);
+  --accent: color-mix(in oklch, var(--primary) 20%, var(--background));
+  --accent-foreground: oklch(0.985 0 0);
+
+  --success: oklch(0.696 0.17 162.48);
+  --success-foreground: oklch(0.145 0 0);
+  --warning: oklch(0.769 0.188 70.08);
+  --warning-foreground: oklch(0.145 0 0);
+  --info: oklch(0.613 0.14 239.919);
+  --info-foreground: oklch(0.145 0 0);
+  --neutral: oklch(0.76 0 0);
+  --neutral-foreground: oklch(0.155 0 0);
+
+  --border: oklch(0.68 0.045 263 / 38%);
+  --input: oklch(0.7 0.045 263 / 46%);
+  --ring: oklch(0.68 0.13 263);
+  --chart-1: oklch(0.75 0.13 263);
+  --chart-2: oklch(0.76 0.11 245);
+  --chart-3: oklch(0.76 0.11 285);
+  --chart-4: oklch(0.78 0.09 224);
+  --chart-5: oklch(0.76 0.1 311);
+  --overview-accent-1: var(--chart-1);
+  --overview-accent-2: var(--chart-2);
+  --overview-accent-3: var(--chart-3);
+  --sidebar: oklch(0.17 0.028 265);
+  --sidebar-foreground: oklch(0.94 0.012 258);
+  --sidebar-primary: oklch(0.58 0.16 263);
+  --sidebar-primary-foreground: oklch(1 0 0);
+  --sidebar-accent: color-mix(in oklch, var(--primary) 20%, var(--background));
+  --sidebar-accent-foreground: oklch(0.9 0.035 270);
+  --sidebar-border: oklch(0.68 0.045 263 / 38%);
+  --sidebar-ring: oklch(0.68 0.13 263);
+
+  --skeleton-base: oklch(0.29 0.035 263);
+  --skeleton-highlight: oklch(0.36 0.035 263);
 }
 
 /* ── Font axis ────────────────────────────────────────────────────────────

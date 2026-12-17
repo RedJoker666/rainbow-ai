@@ -30,6 +30,11 @@ export const THEME_PRESETS = [
     swatches: ['oklch(0.72 0.18 250)', 'oklch(0.7 0.12 280)'],
   },
   {
+    value: 'rainbowai',
+    name: 'RainbowAI',
+    swatches: ['oklch(0.56 0.17 263)', 'oklch(0.61 0.12 311)'],
+  },
+  {
     // Inspired by Anthropic's official brand language: warm cream canvas
     // (#faf9f5) paired with clay/coral (#d97757) as the single accent.
     // Swatches preview the canvas → accent gradient that defines the system.
@@ -112,7 +117,7 @@ export type ThemeCustomization = {
 }
 
 export const DEFAULT_THEME_CUSTOMIZATION: ThemeCustomization = {
-  preset: 'default',
+  preset: 'rainbowai',
   font: 'default',
   radius: 'default',
   scale: 'default',

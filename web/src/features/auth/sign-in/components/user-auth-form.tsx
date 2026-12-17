@@ -17,8 +17,14 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import { zodResolver } from '@hookform/resolvers/zod'
+import {
+  ArrowRight02Icon,
+  SquareLock02Icon,
+  UserIcon,
+} from '@hugeicons/core-free-icons'
+import { HugeiconsIcon } from '@hugeicons/react'
 import { Link } from '@tanstack/react-router'
-import { Loader2, LogIn, KeyRound } from 'lucide-react'
+import { KeyRound, Loader2 } from 'lucide-react'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { useForm } from 'react-hook-form'
 import { useTranslation } from 'react-i18next'
@@ -340,7 +346,7 @@ export function UserAuthForm({
     <Form {...form}>
       <form
         onSubmit={form.handleSubmit(onSubmit)}
-        className={cn('grid gap-4', className)}
+        className={cn('grid min-w-0 grid-cols-1 gap-6', className)}
         {...props}
       >
         {passwordLoginEnabled && (
@@ -352,12 +358,20 @@ export function UserAuthForm({
               render={({ field }) => (
                 <FormItem>
                   <FormLabel>{t('Username or Email')}</FormLabel>
-                  <FormControl>
-                    <Input
-                      placeholder={t('Enter your username or email')}
-                      {...field}
+                  <div className='sign-in-field relative'>
+                    <HugeiconsIcon
+                      icon={UserIcon}
+                      aria-hidden
+                      className='pointer-events-none absolute start-4 top-1/2 z-10 size-[18px] -translate-y-1/2'
                     />
-                  </FormControl>
+                    <FormControl>
+                      <Input
+                        autoComplete='username'
+                        placeholder={t('Enter your username or email')}
+                        {...field}
+                      />
+                    </FormControl>
+                  </div>
                   <FormMessage />
                 </FormItem>
               )}
@@ -368,18 +382,26 @@ export function UserAuthForm({
               control={form.control}
               name='password'
               render={({ field }) => (
-                <FormItem className='relative'>
+                <FormItem className='grid-cols-[auto_minmax(0,1fr)]'>
                   <FormLabel>{t('Password')}</FormLabel>
-                  <FormControl>
-                    <PasswordInput
-                      placeholder={t('Enter password')}
-                      {...field}
+                  <div className='sign-in-field relative col-span-2'>
+                    <HugeiconsIcon
+                      icon={SquareLock02Icon}
+                      aria-hidden
+                      className='pointer-events-none absolute start-4 top-1/2 z-10 size-[18px] -translate-y-1/2'
                     />
-                  </FormControl>
-                  <FormMessage />
+                    <FormControl>
+                      <PasswordInput
+                        autoComplete='current-password'
+                        placeholder={t('Enter password')}
+                        {...field}
+                      />
+                    </FormControl>
+                  </div>
+                  <FormMessage className='col-span-2' />
                   <Link
                     to='/forgot-password'
-                    className='text-muted-foreground absolute end-0 -top-0.5 z-10 text-sm font-medium hover:opacity-75'
+                    className='sign-in-link col-start-2 row-start-1 justify-self-end text-end text-[13px] leading-none font-medium'
                   >
                     {t('Forgot password?')}
                   </Link>
@@ -390,25 +412,29 @@ export function UserAuthForm({
             {/* Submit Button */}
             <Button
               type='submit'
-              className='mt-2 w-full justify-center gap-2'
+              className='sign-in-submit mt-1 h-12 w-full gap-2 rounded-[10px] text-[15px] font-semibold text-white'
               disabled={isLoading}
             >
-              {isLoading ? <Loader2 className='animate-spin' /> : <LogIn />}
               {t('Sign in')}
+              {isLoading ? (
+                <Loader2 aria-hidden className='animate-spin' />
+              ) : (
+                <HugeiconsIcon
+                  icon={ArrowRight02Icon}
+                  aria-hidden
+                  data-icon='inline-end'
+                />
+              )}
             </Button>
           </>
         )}
 
         {showRegistrationPrompt && (
-          <p className='text-muted-foreground text-left text-sm sm:text-base'>
+          <p className='text-muted-foreground text-center text-sm'>
             {t("Don't have an account?")}{' '}
-            <Link
-              to='/sign-up'
-              className='hover:text-primary font-medium underline underline-offset-4'
-            >
+            <Link to='/sign-up' className='sign-in-link font-semibold'>
               {t('Sign up')}
             </Link>
-            .
           </p>
         )}
 

@@ -1,0 +1,349 @@
+/*
+Copyright (C) 2023-2026 QuantumNous
+
+This program is free software: you can redistribute it and/or modify
+it under the terms of the GNU Affero General Public License as
+published by the Free Software Foundation, either version 3 of the
+License, or (at your option) any later version.
+
+This program is distributed in the hope that it will be useful,
+but WITHOUT ANY WARRANTY; without even the implied warranty of
+MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
+GNU Affero General Public License for more details.
+
+You should have received a copy of the GNU Affero General Public License
+along with this program. If not, see <https://www.gnu.org/licenses/>.
+
+For commercial licensing, please contact support@quantumnous.com
+*/
+.sign-in-page {
+  color-scheme: dark;
+  --background: #090e20;
+  --foreground: #f6f7ff;
+  --muted-foreground: #a3afcb;
+  --muted: #252e48;
+  --primary: #acbfff;
+  --primary-foreground: #10152a;
+  --destructive: #ff9898;
+  --input: #606c8a;
+  --ring: #97abff;
+  --border: #303b5a;
+  background:
+    radial-gradient(ellipse at 87% 68%, #30388424, transparent 45%),
+    radial-gradient(ellipse at 12% 4%, #34489118, transparent 42%),
+    var(--background);
+}
+.sign-in-layout {
+  padding-bottom: 2.5rem;
+}
+.sign-in-page header button:hover {
+  background: #ffffff0f;
+}
+.sign-in-field {
+  color: #98a5c2;
+}
+.sign-in-field:focus-within {
+  color: #c8d4ff;
+}
+.sign-in-field input {
+  height: 3rem;
+  padding-inline: 2.75rem 1rem;
+  border-radius: 10px;
+  background: #141a30;
+  color: var(--foreground);
+}
+.sign-in-field input[autocomplete='current-password'] {
+  padding-inline-end: 2.75rem;
+}
+.sign-in-field input::placeholder {
+  color: #939eba;
+}
+.sign-in-field input:focus-visible:not([aria-invalid='true']) {
+  border-color: #93aaff;
+  box-shadow: 0 0 0 3px #809cff24;
+}
+.sign-in-field button {
+  width: 2.25rem;
+  height: 2.25rem;
+}
+.sign-in-link {
+  color: #b2c4ff;
+  text-underline-offset: 4px;
+}
+.sign-in-link:hover {
+  text-decoration: underline;
+}
+.sign-in-submit {
+  background: linear-gradient(105deg, #425ee0, #6750d8);
+  box-shadow:
+    inset 0 1px #ffffff33,
+    0 6px 22px #4657ce35;
+}
+.sign-in-submit:hover {
+  filter: brightness(1.08);
+}
+.sign-in-panel form button.w-full[type='button'] {
+  height: auto;
+  min-height: 2.75rem;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
+.planet-scene {
+  position: relative;
+  width: min(96vw, 48svh, 520px);
+  aspect-ratio: 1 / 0.56;
+  pointer-events: none;
+  z-index: -1;
+  container-type: inline-size;
+}
+.planet-art {
+  position: absolute;
+  inset: 0 -20%;
+  margin: auto;
+  width: 140%;
+  height: 100cqw;
+  background: url('../assets/ringed-planet.webp') center / contain no-repeat;
+  mask-image: radial-gradient(
+    ellipse closest-side,
+    black 76%,
+    transparent 100%
+  );
+  animation: planet-drift 15s ease-in-out -4s infinite alternate;
+}
+.planet-art::before {
+  content: '';
+  position: absolute;
+  left: 41.05%;
+  top: 30.86%;
+  width: 24%;
+  aspect-ratio: 1;
+  translate: -50% -50%;
+  background: radial-gradient(
+    circle,
+    #fff 1%,
+    #ffdbbc88 7%,
+    #ff8c6d33 28%,
+    transparent 65%
+  );
+  animation: planet-sun 5s ease-in-out infinite alternate;
+}
+/* Match the tilt and foreshortening of the ring in the illustration. */
+.planet-orbit {
+  position: absolute;
+  inset: 0;
+  margin: auto;
+  width: 57.3%;
+  height: 15.25%;
+  transform: rotate(-19deg);
+}
+.planet-orbit span {
+  position: absolute;
+  width: clamp(2px, 0.45cqw, 5px);
+  aspect-ratio: 1;
+  border-radius: 50%;
+  offset-path: ellipse(50% 50% at center);
+  background: white;
+  box-shadow:
+    0 0 0.6cqw 0.18cqw #b7dbff,
+    0 0 1.5cqw 0.4cqw #668effa6;
+  animation: planet-transit 12s linear -1.4s infinite;
+}
+.planet-orbit span::before {
+  content: '';
+  position: absolute;
+  top: 25%;
+  right: 50%;
+  height: 50%;
+  width: 5cqw;
+  border-radius: 50%;
+  background: linear-gradient(90deg, transparent, #c8d9ffb8);
+}
+.planet-orbit span:nth-child(2) {
+  offset-path: ellipse(43% 43% at center);
+  animation-duration: 9.5s;
+  animation-delay: -4.1s;
+  scale: 0.7;
+}
+.planet-orbit span:nth-child(3) {
+  offset-path: ellipse(57% 57% at center);
+  animation-duration: 18s;
+  animation-delay: -17.8s;
+  scale: 0.55;
+}
+@keyframes planet-transit {
+  from {
+    offset-distance: 0%;
+    opacity: 0.5;
+  }
+  20% {
+    opacity: 1;
+  }
+  55% {
+    opacity: 0.65;
+  }
+  59%,
+  91% {
+    opacity: 0;
+  }
+  to {
+    offset-distance: 100%;
+    opacity: 0.5;
+  }
+}
+@supports not (offset-path: ellipse(50% 50% at center)) {
+  .planet-orbit {
+    display: none;
+  }
+}
+@keyframes planet-sun {
+  from {
+    opacity: 0.23;
+    transform: scale(0.75);
+  }
+  to {
+    opacity: 0.94;
+    transform: scale(1.3);
+  }
+}
+@keyframes planet-drift {
+  from {
+    transform: rotate(-2deg) translateY(-0.9%);
+  }
+  to {
+    transform: rotate(2deg) translateY(0.9%);
+  }
+}
+
+.sign-in-models {
+  order: 1;
+  margin-top: 1.5rem;
+}
+.provider-logos {
+  width: min(100%, 448px);
+  min-width: 0;
+  overflow: hidden;
+  margin-block: -16px;
+  padding-block: 8px;
+  color: #ced9f5;
+  mask-image: linear-gradient(90deg, transparent, black 8% 92%, transparent);
+}
+.provider-logos-track {
+  display: flex;
+  width: max-content;
+  animation: provider-scroll 72s linear infinite;
+}
+@keyframes provider-scroll {
+  to {
+    transform: translateX(-50%);
+  }
+}
+.provider-logo {
+  display: grid;
+  place-items: center;
+  width: 40px;
+  height: 44px;
+  margin-inline: clamp(3px, 6vw - 20px, 12px);
+}
+.provider-logo > * {
+  /* Keep the SVG's native title from covering the supplier tooltip. */
+  pointer-events: none;
+  width: clamp(22px, 5vw, 28px);
+  height: auto;
+  opacity: 0.9;
+  filter: saturate(0.8) contrast(0.86) brightness(1.16);
+  transition:
+    transform 220ms cubic-bezier(0.2, 0.8, 0.25, 1.2),
+    opacity 180ms,
+    filter 180ms;
+}
+.provider-logo > div {
+  /* The lazy icon loader's initials should not flash between logomarks. */
+  visibility: hidden;
+}
+@media (hover: hover) {
+  .provider-logos-track:has(.provider-logo:hover) {
+    animation-play-state: paused;
+  }
+  /* Lift the mark inside its stationary hover target. */
+  .provider-logo:hover > * {
+    transform: translateY(-8px) scale(1.24);
+    opacity: 1;
+    filter: brightness(1.24) drop-shadow(0 5px 5px #718fff66);
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .provider-logo > * {
+    transition: none;
+  }
+}
+.sign-in-page[data-paused='true'] .provider-logos-track,
+.sign-in-page[data-paused='true'] .planet-art,
+.sign-in-page[data-paused='true'] .planet-art::before,
+.sign-in-page[data-paused='true'] .planet-orbit span {
+  animation-play-state: paused;
+}
+
+@media (min-width: 64rem) {
+  .sign-in-layout {
+    grid-template-columns: 56% 44%;
+    grid-template-rows: auto auto;
+    padding: 0 4% 6rem;
+    align-content: center;
+  }
+  .planet-scene {
+    width: min(100%, 94svh);
+    align-self: end;
+    aspect-ratio: 1 / 0.64;
+  }
+  .sign-in-models {
+    grid-column: 1;
+    grid-row: 2;
+    align-self: start;
+    margin-top: 0.5rem;
+  }
+  .sign-in-panel {
+    grid-column: 2;
+    grid-row: 1 / 3;
+  }
+}
+@media (max-width: 63.99rem) {
+  .sign-in-layout {
+    row-gap: 1rem;
+  }
+  .sign-in-models {
+    opacity: 0.86;
+  }
+  .sign-in-panel {
+    gap: 1.6rem;
+  }
+  .sign-in-panel form {
+    row-gap: 1.25rem;
+  }
+}
+@media (max-width: 63.99rem) and (max-height: 46rem) {
+  .planet-scene {
+    width: min(92vw, 34svh);
+  }
+  .sign-in-layout {
+    padding-bottom: 1.5rem;
+    row-gap: 0.75rem;
+  }
+  .sign-in-models {
+    margin-top: 1rem;
+  }
+  .sign-in-panel {
+    gap: 1.25rem;
+  }
+  .sign-in-panel form {
+    row-gap: 1rem;
+  }
+}
+@media (max-width: 63.99rem) and (max-height: 31rem) {
+  .planet-scene {
+    display: none;
+  }
+  .sign-in-page header {
+    padding-block: 0.5rem;
+  }
+}

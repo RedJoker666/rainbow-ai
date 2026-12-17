@@ -26,6 +26,7 @@ import { useAuthStore } from '@/stores/auth-store'
 
 const searchSchema = z.object({
   redirect: z.string().optional(),
+  scene: z.literal('rainbow').optional().catch(undefined),
 })
 
 export const Route = createFileRoute('/(auth)/sign-in')({

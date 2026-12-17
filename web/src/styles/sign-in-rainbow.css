@@ -1,0 +1,222 @@
+/*
+Copyright (C) 2023-2026 QuantumNous
+
+This program is free software: you can redistribute it and/or modify
+it under the terms of the GNU Affero General Public License as
+published by the Free Software Foundation, either version 3 of the
+License, or (at your option) any later version.
+
+This program is distributed in the hope that it will be useful,
+but WITHOUT ANY WARRANTY; without even the implied warranty of
+MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
+GNU Affero General Public License for more details.
+
+You should have received a copy of the GNU Affero General Public License
+along with this program. If not, see <https://www.gnu.org/licenses/>.
+
+For commercial licensing, please contact support@quantumnous.com
+*/
+.sign-in-page[data-scene='rainbow'] {
+  --background: #060b19;
+  --input: #697692;
+  background:
+    radial-gradient(ellipse at 78% 49%, #1a264960, transparent 42%),
+    var(--background);
+}
+.rainbow-scene {
+  position: relative;
+  z-index: -1;
+  pointer-events: none;
+  width: min(96vw, 48svh, 520px);
+  aspect-ratio: 1 / 0.61;
+  container-type: inline-size;
+}
+.rainbow-art {
+  position: absolute;
+  left: 50%;
+  top: 72%;
+  translate: -50% -60%;
+  width: 154%;
+  aspect-ratio: 6 / 5;
+  background: url('../assets/rainbow-lake.webp') center / contain no-repeat;
+  mask-image:
+    linear-gradient(90deg, transparent, black 17% 78%, transparent 92%),
+    linear-gradient(transparent, black 18% 66%, transparent 75%);
+  mask-composite: intersect;
+}
+/* Keep the trails concentric with the artwork's 302-unit arc on a 1200×1000 canvas. */
+.rainbow-art span {
+  position: absolute;
+  left: 50%;
+  translate: -50% -50%;
+}
+.rainbow-trail {
+  top: 60%;
+  width: 50.333%;
+  aspect-ratio: 1;
+  color: #a5fff4;
+  animation: rainbow-transit 5.4s linear -1s infinite;
+}
+.rainbow-trail::before,
+.rainbow-trail::after {
+  content: '';
+  position: absolute;
+}
+.rainbow-trail::before {
+  inset: -0.5%;
+  background: conic-gradient(
+    from -24deg,
+    transparent,
+    white 24deg,
+    transparent 24.1deg
+  );
+  mask-image: radial-gradient(
+    closest-side,
+    transparent 98%,
+    black 99%,
+    transparent
+  );
+}
+.rainbow-trail::after {
+  top: 0;
+  left: 50%;
+  translate: -50% -50%;
+  width: max(3px, 0.7cqw);
+  aspect-ratio: 1;
+  border-radius: 50%;
+  background: white;
+  box-shadow:
+    0 0 0.8cqw 0.28cqw white,
+    0 0 2.3cqw 0.85cqw currentColor;
+}
+.rainbow-trail:nth-child(2) {
+  width: 44.33%;
+  color: #6b95ff;
+  animation-duration: 6.2s;
+  animation-delay: -4.1s;
+}
+.rainbow-trail:nth-child(3) {
+  width: 56.67%;
+  color: #ffaa74;
+  animation-duration: 7.4s;
+  animation-delay: -3.6s;
+}
+@keyframes rainbow-transit {
+  from {
+    transform: rotate(-75deg);
+    opacity: 0;
+  }
+  14%,
+  88% {
+    opacity: 1;
+  }
+  to {
+    transform: rotate(75deg);
+    opacity: 0;
+  }
+}
+.rainbow-star {
+  top: 46.8%;
+  width: 12%;
+  aspect-ratio: 1;
+  background: radial-gradient(circle, white 2%, #a0ddff88 12%, transparent 66%);
+  animation: rainbow-glow 2s ease-in-out infinite alternate;
+}
+@keyframes rainbow-glow {
+  from {
+    transform: scale(0.45);
+    opacity: 0.25;
+  }
+  to {
+    transform: scale(1.2);
+    opacity: 0.95;
+  }
+}
+.rainbow-ripple {
+  top: 64.8%;
+  width: 22%;
+  aspect-ratio: 8;
+  border-radius: 50%;
+  border: 1px solid #bddaff;
+  box-shadow: 0 0 0.6cqw #738dff;
+  animation: rainbow-wave 4.4s ease-out infinite;
+}
+.rainbow-ripple:last-child {
+  animation-delay: -2.2s;
+}
+@keyframes rainbow-wave {
+  from {
+    transform: scale(0.08);
+    opacity: 0;
+  }
+  16% {
+    opacity: 0.95;
+  }
+  to {
+    transform: scale(1.2);
+    opacity: 0;
+  }
+}
+.sign-in-page[data-paused='true'] .rainbow-art span {
+  animation-play-state: paused;
+}
+@media (min-width: 64rem) {
+  .rainbow-scene {
+    width: min(100%, 94svh);
+    align-self: end;
+    aspect-ratio: 1 / 0.68;
+  }
+  .rainbow-art {
+    width: 160%;
+    top: 71%;
+    mask-image:
+      linear-gradient(90deg, transparent, black 12% 77%, transparent 91%),
+      linear-gradient(transparent, black 17% 70%, transparent 83%);
+  }
+}
+@media (max-width: 63.99rem) and (max-height: 46rem) {
+  .rainbow-scene {
+    width: min(92vw, 34svh);
+  }
+}
+@media (max-width: 63.99rem) and (max-height: 46rem) and (min-width: 36rem) and (orientation: landscape) {
+  [data-scene='rainbow'] .sign-in-layout {
+    grid-template-columns: 46% 50%;
+    justify-content: space-between;
+    align-content: center;
+    row-gap: 0;
+  }
+  .rainbow-scene {
+    width: 100%;
+    align-self: end;
+  }
+  [data-scene='rainbow'] .sign-in-models {
+    grid-area: 2 / 1;
+    align-self: start;
+  }
+  [data-scene='rainbow'] .sign-in-panel {
+    grid-area: 1 / 2 / 3;
+  }
+}
+@media (max-width: 63.99rem) and (max-height: 31rem) {
+  [data-scene='rainbow'] .sign-in-layout {
+    padding-bottom: 0.75rem;
+  }
+  [data-scene='rainbow'] .sign-in-panel,
+  [data-scene='rainbow'] form {
+    row-gap: 0.75rem;
+  }
+  [data-scene='rainbow'] h1 {
+    margin-bottom: 0.25rem;
+    font-size: 1.625rem;
+  }
+  [data-scene='rainbow'] .sign-in-field input,
+  [data-scene='rainbow'] .sign-in-submit {
+    height: 2.75rem;
+  }
+}
+@media (max-width: 35.99rem) and (max-height: 31rem) {
+  .rainbow-scene {
+    display: none;
+  }
+}

@@ -238,6 +238,8 @@ const MODEL_PROVIDER_RULES: readonly ModelProviderRule[] = [
   { name: 'Jimeng', icon: 'Jimeng.Color', keywords: ['jimeng'] },
 ]
 
+export const MODEL_PROVIDERS: readonly ModelProvider[] = MODEL_PROVIDER_RULES
+
 export function resolveModelProvider(modelName: string): ModelProvider | null {
   const model = modelName.trim().toLowerCase()
 

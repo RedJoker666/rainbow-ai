@@ -20,6 +20,7 @@ import { cn } from '@/lib/utils'
 
 interface HeaderLogoProps {
   src: string
+  fallbackSrc?: string
   alt?: string
   loading: boolean
   logoLoaded: boolean
@@ -32,6 +33,7 @@ interface HeaderLogoProps {
  */
 export function HeaderLogo({
   src,
+  fallbackSrc,
   alt = 'logo',
   loading,
   logoLoaded,
@@ -41,6 +43,12 @@ export function HeaderLogo({
     <img
       src={src}
       alt={alt}
+      onError={(event) => {
+        const image = event.currentTarget
+        if (fallbackSrc && image.getAttribute('src') !== fallbackSrc) {
+          image.src = fallbackSrc
+        }
+      }}
       className={cn(
         'h-6 w-6 rounded-full transition-opacity duration-200',
         !loading && logoLoaded ? 'opacity-100' : 'opacity-0',
