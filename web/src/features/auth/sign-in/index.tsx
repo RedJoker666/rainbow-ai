@@ -40,7 +40,9 @@ import { UserAuthForm } from './components/user-auth-form'
 
 export function SignIn() {
   const { t } = useTranslation()
-  const { redirect, scene } = useSearch({ from: '/(auth)/sign-in' })
+  const { redirect, scene = 'rainbow' } = useSearch({
+    from: '/(auth)/sign-in',
+  })
   const { status } = useStatus()
   const { systemName, logo, loading, logoLoaded } = useSystemConfig()
   const reducedMotion = useMediaQuery('(prefers-reduced-motion: reduce)')

@@ -40,7 +40,7 @@ import { SignIn } from '../index'
 
 const authState = vi.hoisted(() => ({
   status: null as SystemStatus | null,
-  scene: undefined as 'rainbow' | undefined,
+  scene: undefined as 'rainbow' | 'planet' | undefined,
 }))
 
 const turnstileRender = vi.fn(
@@ -238,8 +238,9 @@ it('submits the Turnstile token after the user completes the flexible challenge'
 })
 
 const scenes = [
-  { scene: undefined, artwork: '.planet-scene' },
+  { scene: undefined, artwork: '.rainbow-scene' },
   { scene: 'rainbow' as const, artwork: '.rainbow-scene' },
+  { scene: 'planet' as const, artwork: '.planet-scene' },
 ]
 
 it.each(scenes)(
@@ -288,6 +289,10 @@ it.each(scenes)(
     useSystemConfigStore.getState().setConfig({ systemName: 'Studio-2' })
     const { container } = renderSignIn({})
     expect(container.querySelector(artwork)).toBeVisible()
+    expect(container.querySelector('.sign-in-page')).toHaveAttribute(
+      'data-scene',
+      scene === 'planet' ? 'planet' : 'rainbow'
+    )
     expect(screen.getByRole('link', { name: 'Studio-2' })).toBeVisible()
     expect(
       screen.getByRole('textbox', { name: 'Username or Email' })
