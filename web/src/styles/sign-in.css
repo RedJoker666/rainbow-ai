@@ -219,6 +219,74 @@ For commercial licensing, please contact support@quantumnous.com
   order: 1;
   margin-top: 1.5rem;
 }
+.sign-in-tagline {
+  width: 100%;
+  align-items: center;
+  justify-content: center;
+  gap: clamp(0.9rem, 1.8vw, 1.75rem);
+  font-family: var(--font-serif);
+  font-size: clamp(1.5rem, 1.72vw, 1.95rem);
+  font-weight: 500;
+  line-height: 1.2;
+  letter-spacing: 0.16em;
+  text-align: center;
+  text-wrap: balance;
+}
+.sign-in-tagline-rule {
+  position: relative;
+  display: block;
+  flex: 1 1 0;
+  max-width: 5.5rem;
+  height: 1px;
+  background: linear-gradient(90deg, transparent, #7899e0 55%, #c6b7ff);
+}
+.sign-in-tagline-rule:last-child {
+  scale: -1 1;
+}
+.sign-in-tagline-rule::after {
+  content: '';
+  position: absolute;
+  top: 50%;
+  right: -2px;
+  width: 5px;
+  height: 5px;
+  background: #e3edff;
+  box-shadow: 0 0 8px #b8c9ff;
+  transform: translateY(-50%) rotate(45deg);
+}
+.sign-in-tagline-text {
+  flex: none;
+  padding: 0.05em 0.16em 0.12em;
+  background: linear-gradient(
+    105deg,
+    #f6f8ff 0%,
+    #a6d4ff 20%,
+    #b8a5ff 43%,
+    #f3b4ff 62%,
+    #ffd2a6 82%,
+    #fff 100%
+  );
+  background-size: 180% 100%;
+  background-position: 0% 50%;
+  -webkit-background-clip: text;
+  background-clip: text;
+  -webkit-text-fill-color: transparent;
+  color: transparent;
+  filter: drop-shadow(0 0 1.6rem rgb(151 171 255 / 0.46));
+}
+@media (prefers-reduced-motion: no-preference) {
+  .sign-in-tagline-text {
+    animation: sign-in-tagline-sheen 7s ease-in-out infinite alternate;
+  }
+}
+@keyframes sign-in-tagline-sheen {
+  to {
+    background-position: 100% 50%;
+  }
+}
+.sign-in-page[data-paused='true'] .sign-in-tagline-text {
+  animation-play-state: paused;
+}
 .provider-logos {
   width: min(100%, 448px);
   min-width: 0;

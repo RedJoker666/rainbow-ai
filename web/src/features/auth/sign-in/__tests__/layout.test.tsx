@@ -263,6 +263,18 @@ it.each(scenes)(
   }
 )
 
+it('renders the slogan as a display tagline with decorative rules hidden from assistive tech', () => {
+  const { container } = renderSignIn({})
+  const tagline = container.querySelector('.sign-in-tagline')
+  expect(tagline).toHaveTextContent('One API. A Spectrum of Intelligence.')
+  expect(tagline).toHaveClass('hidden', 'lg:flex')
+  const rules = container.querySelectorAll('.sign-in-tagline-rule')
+  expect(rules).toHaveLength(2)
+  for (const rule of rules) {
+    expect(rule).toHaveAttribute('aria-hidden', 'true')
+  }
+})
+
 it('identifies the supplier and model on hover and hides the name when leaving', async () => {
   const user = userEvent.setup()
   renderSignIn({})

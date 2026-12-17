@@ -123,9 +123,13 @@ export function SignIn() {
         )}
 
         <div className='sign-in-models grid w-full min-w-0 justify-items-center gap-6'>
-          <p className='hidden text-center text-[clamp(1.3rem,1.72vw,1.8rem)] font-medium tracking-tight text-balance text-zinc-100 lg:block'>
-            {t('One API. A Spectrum of Intelligence.')}
-          </p>
+          <div className='sign-in-tagline hidden lg:flex'>
+            <span className='sign-in-tagline-rule' aria-hidden='true' />
+            <p className='sign-in-tagline-text'>
+              {t('One API. A Spectrum of Intelligence.')}
+            </p>
+            <span className='sign-in-tagline-rule' aria-hidden='true' />
+          </div>
           <ProviderLogos />
         </div>
 
