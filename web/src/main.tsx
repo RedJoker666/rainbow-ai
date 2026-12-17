@@ -78,9 +78,14 @@ if (!rootElement) {
       ) as HTMLMetaElement | null
       if (metaTitle) metaTitle.setAttribute('content', name)
     }
-    // Cache-first
+    // A server-rendered title is fresher than the previous visit's cache.
     const cached = readCachedStatus()
-    if (cached?.system_name) apply(cached.system_name as string)
+    if (
+      cached?.system_name &&
+      !document.querySelector('title[data-system-title]')
+    ) {
+      apply(cached.system_name as string)
+    }
     if (cached?.logo) applyFaviconToDom(cached.logo as string)
 
     // Background refresh through the shared cache. This primes ['status']
@@ -90,7 +95,8 @@ if (!rootElement) {
     queryClient
       .ensureQueryData(statusQueryOptions)
       .then((s) => {
-        if (s?.system_name) apply(s.system_name as string)
+        const name = s?.system_name as string | undefined
+        if (name?.trim()) apply(name)
         if (s?.logo) applyFaviconToDom(s.logo as string)
       })
       .catch(() => {

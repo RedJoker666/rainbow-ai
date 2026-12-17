@@ -1,7 +1,9 @@
 package router
 
 import (
+	"bytes"
 	"embed"
+	"html"
 	"net/http"
 	"strings"
 
@@ -21,6 +23,7 @@ type WebAssets struct {
 func SetWebRouter(router *gin.Engine, assets WebAssets, pluginDispatcher gin.HandlerFunc) {
 	frontendFS := common.EmbedFolder(assets.BuildFS, "web/dist")
 	compress := gzip.Gzip(gzip.DefaultCompression)
+	defaultTitle := []byte("<title>New API</title>")
 
 	router.NoRoute(
 		pluginDispatcher,
@@ -40,8 +43,17 @@ func SetWebRouter(router *gin.Engine, assets WebAssets, pluginDispatcher gin.Han
 				controller.RelayNotFound(c)
 				return
 			}
+			// Use the same setting as /api/status, before the browser runs any JS.
+			common.OptionMapRWMutex.RLock()
+			name := common.SystemName
+			common.OptionMapRWMutex.RUnlock()
+			if strings.TrimSpace(name) == "" {
+				name = "New API"
+			}
+			title := []byte(`<title data-system-title>` + html.EscapeString(name) + `</title>`)
+			page := bytes.Replace(assets.IndexPage, defaultTitle, title, 1)
 			c.Header("Cache-Control", "no-cache")
-			c.Data(http.StatusOK, "text/html; charset=utf-8", assets.IndexPage)
+			c.Data(http.StatusOK, "text/html; charset=utf-8", page)
 		},
 	)
 }
