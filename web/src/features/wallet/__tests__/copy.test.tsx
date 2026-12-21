@@ -125,3 +125,39 @@ it.each([
     expect(screen.getByPlaceholderText('Minimum 1')).toBeVisible()
   }
 )
+
+it('shows a prominent, localized purchase link when a redemption store is configured', async () => {
+  const topupLink = 'https://example.com/redemption'
+  render(
+    <I18nextProvider i18n={i18n}>
+      <RechargeFormCard
+        topupInfo={null}
+        presetAmounts={[]}
+        selectedPreset={null}
+        topupAmount={0}
+        paymentAmount={0}
+        calculating={false}
+        paymentLoading={null}
+        redemptionCode=''
+        redeeming={false}
+        topupLink={topupLink}
+        onSelectPreset={vi.fn()}
+        onTopupAmountChange={vi.fn()}
+        onPaymentMethodSelect={vi.fn()}
+        onRedemptionCodeChange={vi.fn()}
+        onRedeem={vi.fn()}
+      />
+    </I18nextProvider>
+  )
+
+  const link = screen.getByRole('link', { name: '购买兑换码' })
+  expect(link).toBeVisible()
+  expect(link).toHaveClass('min-h-10')
+  expect(link).toHaveAttribute('href', topupLink)
+  expect(link).toHaveAttribute('target', '_blank')
+  link.focus()
+  expect(link).toHaveFocus()
+
+  await act(() => i18n.changeLanguage('en'))
+  expect(screen.getByRole('link', { name: 'Buy redemption code' })).toBe(link)
+})

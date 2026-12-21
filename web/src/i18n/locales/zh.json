@@ -1049,6 +1049,7 @@
     "Built-in v{{factory}} / marketplace v{{market}}": "内置 v{{factory}} / 市场 v{{market}}",
     "Built-in: phone fingerprint/face, or Windows Hello; External: USB security key": "内置：手机指纹/面部，或 Windows Hello；外部：USB 安全密钥",
     "Bulk actions for {{count}} selected records": "对 {{count}} 条所选记录执行批量操作",
+    "Buy redemption code": "购买兑换码",
     "by": "由",
     "By category": "按行业",
     "By clicking sign in, you agree to our": "点击登录即表示您同意我们的",

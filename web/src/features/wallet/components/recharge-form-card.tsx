@@ -546,17 +546,22 @@ export function RechargeFormCard({
             </Button>
           </div>
           {topupLink && (
-            <p className='text-muted-foreground text-xs'>
-              {t('Need a redemption code?')}{' '}
-              <a
-                href={topupLink}
-                target='_blank'
-                rel='noopener noreferrer'
-                className='inline-flex items-center gap-1 underline-offset-4 hover:underline'
+            <p className='text-muted-foreground flex flex-wrap items-center gap-x-3 gap-y-2 text-sm'>
+              <span>{t('Need a redemption code?')}</span>
+              <Button
+                role='link'
+                className='h-auto min-h-10 max-w-full gap-2 rounded-full bg-sky-700 px-4 py-2 text-center font-semibold whitespace-normal text-white [a]:hover:bg-sky-800'
+                render={
+                  <a
+                    href={topupLink}
+                    target='_blank'
+                    rel='noopener noreferrer'
+                  />
+                }
               >
-                {t('Get one here')}
-                <ExternalLink className='h-3 w-3' />
-              </a>
+                <span>{t('Buy redemption code')}</span>
+                <ExternalLink aria-hidden='true' />
+              </Button>
             </p>
           )}
         </div>
