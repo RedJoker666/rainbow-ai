@@ -60,13 +60,17 @@ func (modelDetectionPollHandler) Run(ctx context.Context, task *model.SystemTask
 			return user.ToBaseUser()
 		}
 		runTarget := func(kind string) bool {
-			step, cancel := context.WithTimeout(ctx, detectionRoundTimeout)
+			roundTimeout := detectionRoundTimeout
+			if kind == model.DetectionDrawing {
+				roundTimeout = drawingRoundTimeout
+			}
+			step, cancel := context.WithTimeout(ctx, roundTimeout)
 			defer cancel()
 			user := authorize()
 			if user == nil || step.Err() != nil {
 				return false
 			}
-			release, _ := acquireDetectionRound(step, user.Id)
+			release, _ := acquireDetectionRound(step, user.Id, roundTimeout)
 			if release == nil {
 				return false
 			}

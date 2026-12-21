@@ -18,7 +18,8 @@ import (
 
 // Drawing requests can take longer than fingerprint samples while preserving the
 // complete model response for the interactive preview.
-const drawingSampleTimeout = 165 * time.Second
+const drawingSampleTimeout = 10 * time.Minute
+const drawingRoundTimeout = drawingSampleTimeout + 10*time.Second
 
 // Scheduled benchmark runs keep the fixed baseline; the editable bank is for
 // manually selected drawings and does not change the dashboard polling setup.
@@ -129,7 +130,7 @@ func StartModelDetectionDrawing(c *gin.Context) {
 		c.JSON(http.StatusForbidden, gin.H{"code": "target_unavailable"})
 		return
 	}
-	release, status := acquireDetectionRound(requestCtx, user.Id)
+	release, status := acquireDetectionRound(requestCtx, user.Id, drawingRoundTimeout)
 	if release == nil {
 		c.JSON(status, gin.H{"code": "detection_busy"})
 		return
@@ -143,7 +144,7 @@ func StartModelDetectionDrawing(c *gin.Context) {
 	}
 	// The round runs detached from the request so an idle proxy timeout cannot
 	// cancel a long drawing generation. Stop is delivered through cancelDrawing.
-	runCtx, cancel := context.WithTimeout(context.Background(), detectionRoundTimeout)
+	runCtx, cancel := context.WithTimeout(context.Background(), drawingRoundTimeout)
 	registerDrawingCancel(round.ID, cancel)
 	go func() {
 		defer release()
@@ -183,7 +184,7 @@ func newDrawingRound(user *model.UserBase, target modelDetectionTarget, preset m
 		ID: common.GetUUID(), OwnerID: user.Id, Kind: model.DetectionDrawing,
 		TargetGroup: target.group, TargetModel: target.model, CreatedAt: started.Unix(),
 		PresetID: preset.ID, PresetVersion: preset.Version,
-		Deadline:  started.Add(detectionRoundTimeout + 15*time.Second).Unix(),
+		Deadline:  started.Add(drawingRoundTimeout + 15*time.Second).Unix(),
 		Execution: model.DetectionRunning,
 	}
 	snapshot := detectionSnapshot{Version: 2, Binding: binding, PresetTitle: preset.Title, Prompt: preset.Prompt, Review: slices.Clone(preset.Checks), CustomReview: preset.CustomReview}
@@ -206,7 +207,7 @@ func executeDrawingRun(ctx, parent context.Context, round *model.ModelDetectionR
 	run := func(account *model.UserBase) modelDetectionSampleResult {
 		sampleCtx, cancel := context.WithTimeout(ctx, drawingSampleTimeout)
 		defer cancel()
-		return runModelDetectionSample(sampleCtx, account, token, &target, prompt, detectionSampleOptions{diagnostics: true})
+		return runModelDetectionSample(sampleCtx, account, token, &target, prompt, detectionSampleOptions{drawing: true})
 	}
 	result := run(user)
 	if result.failure == detectionUpstreamError && retry != nil && ctx.Err() == nil {

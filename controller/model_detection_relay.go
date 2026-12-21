@@ -66,7 +66,7 @@ type modelDetectionSampleKey struct{}
 
 type detectionSampleOptions struct {
 	stream, relaxed bool
-	diagnostics     bool
+	drawing         bool
 	expected        int
 	update          func(string, int)
 }
@@ -111,6 +111,7 @@ var modelDetectionSampleEngine = sync.OnceValue(func() *gin.Engine {
 		}
 		common.SetContextKey(c, constant.ContextKeyUsingGroup, call.target.group)
 		common.SetContextKey(c, constant.ContextKeyModelDetectionSample, true)
+		common.SetContextKey(c, constant.ContextKeyModelDetectionDrawing, call.writer.options.drawing)
 		common.SetContextKey(c, constant.ContextKeyModelDetectionTarget, call.target.mapped)
 		common.SetContextKey(c, constant.ContextKeyModelDetectionPrompt, call.prompt)
 		common.SetContextKey(c, constant.ContextKeyModelDetectionStream, call.stream)
@@ -242,7 +243,7 @@ func (w *modelDetectionResponseWriter) Flush() { w.WriteHeader(http.StatusOK) }
 
 func runModelDetectionSample(ctx context.Context, user *model.UserBase, token *model.Token, target *modelDetectionTarget, prompt string, options detectionSampleOptions) modelDetectionSampleResult {
 	writer := &modelDetectionResponseWriter{responsesWSResponseWriter: responsesWSResponseWriter{header: make(http.Header)}, options: options}
-	if options.diagnostics {
+	if options.drawing {
 		writer.diagnostics = &relaycommon.ModelDetectionDiagnostics{Stage: relaycommon.ModelDetectionStageUnknown}
 	}
 	result := modelDetectionSampleResult{diagnostics: writer.diagnostics}
@@ -250,7 +251,7 @@ func runModelDetectionSample(ctx context.Context, user *model.UserBase, token *m
 	requestBody := dto.GeneralOpenAIRequest{
 		Model:     target.model,
 		Messages:  []dto.Message{{Role: "user", Content: prompt}},
-		MaxTokens: common.GetPointer(relay.ModelDetectionMaxTokens),
+		MaxTokens: common.GetPointer(relay.ModelDetectionTokenBudget(options.drawing)),
 		Stream:    common.GetPointer(options.stream),
 	}
 	if options.stream {

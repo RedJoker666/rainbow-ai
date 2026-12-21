@@ -92,7 +92,8 @@ export function DrawingWorkbench(props: {
       }
       if (request.signal.aborted) return
       setRun({ prompt, state: 'running', id: queued.id })
-      for (let i = 0; i < 320; i += 1) {
+      // Allow the ten-minute sample and the server's final status update.
+      for (let i = 0; i < 420; i += 1) {
         await new Promise<void>((resolve) => {
           const timer = setTimeout(finish, 1500)
           function finish() {

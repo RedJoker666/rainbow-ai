@@ -39,7 +39,7 @@ var releaseDetectionLease = `if redis.call('get', KEYS[1]) == ARGV[1] then retur
 
 // A local cap bounds work and memory on this process. Redis, when configured,
 // also excludes duplicate rounds across gateway replicas.
-func acquireDetectionRound(ctx context.Context, userID int) (func(), int) {
+func acquireDetectionRound(ctx context.Context, userID int, roundTimeout time.Duration) (func(), int) {
 	if _, busy := activeDetectionRounds.LoadOrStore(userID, struct{}{}); busy {
 		return nil, http.StatusConflict
 	}
@@ -54,7 +54,7 @@ func acquireDetectionRound(ctx context.Context, userID int) (func(), int) {
 		return release, 0
 	}
 	key, owner := fmt.Sprintf("model-detection:round:%d", userID), common.NewRequestId()
-	ok, err := common.RDB.SetNX(ctx, key, owner, detectionRoundTimeout+30*time.Second).Result()
+	ok, err := common.RDB.SetNX(ctx, key, owner, roundTimeout+30*time.Second).Result()
 	if err != nil {
 		release()
 		return nil, http.StatusServiceUnavailable
@@ -482,7 +482,7 @@ func StartModelDetection(c *gin.Context) {
 	}
 	input.Group = target.group
 	input.TokenID = token.Id
-	release, status := acquireDetectionRound(ctx, user.Id)
+	release, status := acquireDetectionRound(ctx, user.Id, detectionRoundTimeout)
 	if release == nil {
 		c.JSON(status, gin.H{"code": "detection_busy"})
 		return
@@ -596,7 +596,7 @@ func RerunModelDetectionSample(c *gin.Context) {
 		c.JSON(http.StatusConflict, gin.H{"code": "resample_unavailable"})
 		return
 	}
-	release, status := acquireDetectionRound(ctx, user.Id)
+	release, status := acquireDetectionRound(ctx, user.Id, detectionRoundTimeout)
 	if release == nil {
 		c.JSON(status, gin.H{"code": "detection_busy"})
 		return

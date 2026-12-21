@@ -172,7 +172,7 @@ func VerifyModelDetection(c *gin.Context) {
 		}
 		replies[sample.Index-1] = sample.Reply
 	}
-	release, status := acquireDetectionRound(c.Request.Context(), user.Id)
+	release, status := acquireDetectionRound(c.Request.Context(), user.Id, detectionRoundTimeout)
 	if release == nil {
 		c.JSON(status, gin.H{"code": "detection_busy"})
 		return

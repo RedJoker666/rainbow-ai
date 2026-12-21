@@ -270,6 +270,7 @@ func TestModelDetectionPinnedRelayAccounting(t *testing.T) {
 			assert.NoError(t, model.DB.Model(&model.Ability{}).Where("channel_id = ?", selectedChannelID).Update("enabled", false).Error)
 		}
 		if request.Stream != nil && *request.Stream {
+			assert.Equal(t, uint(4096), request.GetMaxTokens())
 			w.Header().Set("Content-Type", "text/event-stream")
 			_, _ = fmt.Fprint(w, "data: {\"choices\":[{\"index\":0,\"delta\":{\"role\":\"assistant\",\"content\":\"1 2\"}}]}\n\n")
 			w.(http.Flusher).Flush()
@@ -290,15 +291,17 @@ func TestModelDetectionPinnedRelayAccounting(t *testing.T) {
 			reply = detectionHoldoutNumbers
 		}
 		prompt := request.Messages[0].StringContent()
+		wantBudget := uint(4096)
 		for _, preset := range drawingPresets {
 			if !strings.HasPrefix(prompt, preset.Prompt) {
 				continue
 			}
 			assert.Equal(t, preset.Prompt, prompt)
-			assert.LessOrEqual(t, request.GetMaxTokens(), uint(4096))
+			wantBudget = 131072
 			reply = "```html\n" + `<!doctype html><html><head><title>Animation</title></head><body><svg width="800" height="450" viewBox="0 0 800 450" role="img"><title>Animation</title><rect width="40" height="50" fill="#226699"><animateTransform attributeName="transform" type="translate" from="0 0" to="400 0" dur="2000ms"/></rect></svg></body></html>` + "\n```"
 			break
 		}
+		assert.Equal(t, wantBudget, request.GetMaxTokens())
 		body, err := common.Marshal(gin.H{
 			"id": "sample", "object": "chat.completion", "model": "gpt-4o",
 			"choices": []gin.H{{"finish_reason": "stop", "message": gin.H{"role": "assistant", "content": reply}}},
@@ -1316,14 +1319,14 @@ func TestModelDetectionInputAndRoundExclusion(t *testing.T) {
 	c.Request = httptest.NewRequest("GET", "/models?group=default", nil)
 	ModelDetectionModels(c)
 	assert.Equal(t, http.StatusUnauthorized, response.Code)
-	release, status := acquireDetectionRound(context.Background(), 994411)
+	release, status := acquireDetectionRound(context.Background(), 994411, detectionRoundTimeout)
 	require.NotNil(t, release)
 	require.Zero(t, status)
-	second, status := acquireDetectionRound(context.Background(), 994411)
+	second, status := acquireDetectionRound(context.Background(), 994411, detectionRoundTimeout)
 	assert.Nil(t, second)
 	assert.Equal(t, http.StatusConflict, status)
 	release()
-	release, status = acquireDetectionRound(context.Background(), 994411)
+	release, status = acquireDetectionRound(context.Background(), 994411, detectionRoundTimeout)
 	require.NotNil(t, release)
 	assert.Zero(t, status)
 	release()
@@ -1582,6 +1585,9 @@ func TestModelDetectionDrawingPresetDatabase(t *testing.T) {
 	}
 	require.NoError(t, common.Unmarshal(queued.Body.Bytes(), &admitted))
 	require.True(t, validDetectionID(admitted.Data.ID))
+	round, err := model.GetOwnedModelDetectionRound(context.Background(), admitted.Data.ID, viewer.Id)
+	require.NoError(t, err)
+	assert.Greater(t, round.Deadline-round.CreatedAt, int64(10*60))
 	select {
 	case got := <-upstreamPrompt:
 		assert.Equal(t, ring.Prompt, got)

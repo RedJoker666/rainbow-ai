@@ -23,13 +23,18 @@ import (
 	"github.com/gin-gonic/gin"
 )
 
-const ModelDetectionMaxTokens uint = 4096
+func ModelDetectionTokenBudget(drawing bool) uint {
+	if drawing {
+		return 128 << 10
+	}
+	return 4096
+}
 
 // ValidModelDetectionRequest keeps detector probes bounded after configured
 // request mutations. It is also checked on the final outbound JSON.
 func ValidModelDetectionRequest(c *gin.Context, request *dto.GeneralOpenAIRequest) bool {
 	limit := max(lo.FromPtr(request.MaxTokens), lo.FromPtr(request.MaxCompletionTokens))
-	return limit > 0 && limit <= ModelDetectionMaxTokens &&
+	return limit > 0 && limit <= ModelDetectionTokenBudget(common.GetContextKeyBool(c, constant.ContextKeyModelDetectionDrawing)) &&
 		lo.FromPtr(request.Stream) == common.GetContextKeyBool(c, constant.ContextKeyModelDetectionStream) &&
 		lo.FromPtrOr(request.N, 1) == 1 && len(request.Tools) == 0 && len(request.Functions) == 0 &&
 		request.WebSearchOptions == nil && len(request.SearchParameters) == 0 &&

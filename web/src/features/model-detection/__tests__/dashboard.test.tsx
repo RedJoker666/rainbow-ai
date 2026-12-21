@@ -864,7 +864,9 @@ it('keeps drawing history when the status monitoring window expires', async () =
   const { start, sample } = await chooseDrawingTarget()
 
   await startDrawingWithFakeTimers(start)
-  await act(() => vi.advanceTimersByTimeAsync(320 * 1500))
+  await act(() => vi.advanceTimersByTimeAsync(10 * 60_000))
+  expect(sample.queryByRole('alert')).not.toBeInTheDocument()
+  await act(() => vi.advanceTimersByTimeAsync(30_000))
 
   expect(sample.getByRole('alert')).toHaveTextContent(
     'Could not confirm the drawing result. Check the history details.'
