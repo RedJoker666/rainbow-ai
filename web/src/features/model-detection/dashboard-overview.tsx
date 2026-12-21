@@ -20,9 +20,9 @@ import {
   type DetectionRound,
 } from './history-api'
 import {
-  drawingCheckLabel,
+  drawingPresetTitle,
+  drawingReviewEntries,
   executionLabel,
-  presetLabel,
   resultLabel,
   roundTime,
   roundTone,
@@ -261,16 +261,34 @@ function DrawingPrompts() {
         {presets.isError && (
           <p role='alert'>{t('Could not load drawing prompts.')}</p>
         )}
+        {presets.isSuccess && presets.data.length === 0 && (
+          <p className='text-muted-foreground'>
+            {t('No enabled drawing prompts.')}
+          </p>
+        )}
         {presets.data?.map((preset) => (
           <section key={preset.id} className='grid gap-2 border-t pt-3'>
             <h3 className='font-semibold'>
-              {presetLabel(t, preset.id)} · {t('Version')} {preset.version}
+              {drawingPresetTitle(
+                t,
+                preset.id,
+                preset.title,
+                preset.custom_review
+              )}{' '}
+              · {t('Version')} {preset.version}
             </h3>
             <p className='whitespace-pre-wrap'>{preset.prompt}</p>
             <ul className='text-muted-foreground list-disc ps-4'>
-              {preset.checks.map((check) => (
-                <li key={check}>{drawingCheckLabel(t, check)}</li>
-              ))}
+              {drawingReviewEntries(t, preset.checks, preset.custom_review).map(
+                (entry) => (
+                  <li
+                    key={entry.key}
+                    className='break-words whitespace-pre-wrap'
+                  >
+                    {entry.label}
+                  </li>
+                )
+              )}
             </ul>
           </section>
         ))}

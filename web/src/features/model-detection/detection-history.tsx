@@ -19,9 +19,11 @@ import {
   getDetectionHistory,
   historyKey,
   type DetectionKind,
+  type DrawingPreset,
 } from './history-api'
 import { RoundThumbnail } from './history-detail'
 import {
+  drawingPresetTitle,
   executionLabel,
   presetLabel,
   resultLabel,
@@ -35,7 +37,7 @@ export function DetectionHistory(props: {
   canViewAll?: boolean
   onMine: (mine: boolean) => void
   preset: string
-  presets?: { id: string }[]
+  presets?: DrawingPreset[]
   onPreset?: (preset: string) => void
   onDetail: OpenDetectionDetail
 }) {
@@ -51,6 +53,22 @@ export function DetectionHistory(props: {
     getNextPageParam: (page) => page.next || undefined,
   })
   const items = query.data?.pages.flatMap((page) => page.items) ?? []
+  const promptLabels = new Map(
+    props.presets?.map((preset) => [
+      preset.id,
+      drawingPresetTitle(t, preset.id, preset.title, preset.custom_review),
+    ])
+  )
+  if (props.presets) {
+    for (const item of items) {
+      if (item.preset_id && !promptLabels.has(item.preset_id)) {
+        promptLabels.set(item.preset_id, presetLabel(t, item.preset_id))
+      }
+    }
+    if (props.preset && !promptLabels.has(props.preset)) {
+      promptLabels.set(props.preset, presetLabel(t, props.preset))
+    }
+  }
   return (
     <section
       className='grid gap-3 border-t pt-5'
@@ -69,15 +87,15 @@ export function DetectionHistory(props: {
               <SelectTrigger aria-label={t('Filter by drawing prompt')}>
                 <SelectValue>
                   {props.preset
-                    ? presetLabel(t, props.preset)
+                    ? promptLabels.get(props.preset)
                     : t('All drawing prompts')}
                 </SelectValue>
               </SelectTrigger>
               <SelectContent>
                 <SelectItem value='all'>{t('All drawing prompts')}</SelectItem>
-                {props.presets.map((preset) => (
-                  <SelectItem key={preset.id} value={preset.id}>
-                    {presetLabel(t, preset.id)}
+                {[...promptLabels].map(([id, label]) => (
+                  <SelectItem key={id} value={id}>
+                    {label}
                   </SelectItem>
                 ))}
               </SelectContent>

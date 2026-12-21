@@ -21,10 +21,10 @@ import {
   type DetectionRound,
 } from './history-api'
 import {
-  drawingCheckLabel,
+  drawingPresetTitle,
+  drawingReviewEntries,
   executionLabel,
   failureLabel,
-  presetLabel,
   resultLabel,
   roundTime,
   roundTone,
@@ -364,8 +364,13 @@ export function HistoryDetail(props: {
               </div>
               {round.preset_id && (
                 <p className='text-muted-foreground'>
-                  {presetLabel(t, round.preset_id)} · {t('Version')}{' '}
-                  {round.preset_version}
+                  {drawingPresetTitle(
+                    t,
+                    round.preset_id,
+                    detail.snapshot.preset_title,
+                    detail.snapshot.custom_review
+                  )}{' '}
+                  · {t('Version')} {round.preset_version}
                 </p>
               )}
               {detail.snapshot.elapsed_ms !== undefined && (
@@ -405,8 +410,17 @@ export function HistoryDetail(props: {
                     {t('Visual review checklist')}
                   </h3>
                   <ul className='text-muted-foreground list-disc ps-4'>
-                    {detail.snapshot.visual_review.map((rule) => (
-                      <li key={rule}>{drawingCheckLabel(t, rule)}</li>
+                    {drawingReviewEntries(
+                      t,
+                      detail.snapshot.visual_review,
+                      detail.snapshot.custom_review
+                    ).map((entry) => (
+                      <li
+                        key={entry.key}
+                        className='break-words whitespace-pre-wrap'
+                      >
+                        {entry.label}
+                      </li>
                     ))}
                   </ul>
                 </section>

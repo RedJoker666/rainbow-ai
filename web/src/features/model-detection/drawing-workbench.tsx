@@ -23,9 +23,9 @@ import {
 } from './history-api'
 import { ArtworkImage, HtmlArtworkPreview } from './history-detail'
 import {
+  drawingPresetTitle,
   executionLabel,
   failureLabel,
-  presetLabel,
   roundTone,
 } from './history-presentation'
 import { SamplePrompt } from './sample-card'
@@ -59,7 +59,9 @@ export function DrawingWorkbench(props: {
     label: `${item.name || t('Unnamed key')} · ${item.group || t('Inherited group')}`,
   }))
   const selectedKey = keys.find((item) => item.id === keyId)
-  const selectedPreset = presets.data?.find((item) => item.id === preset)
+  const selectedPreset = presets.isSuccess
+    ? presets.data.find((item) => item.id === preset)
+    : undefined
   const selectedPrompt =
     selectedPreset?.request_prompt ?? selectedPreset?.prompt ?? ''
   const canStart =
@@ -67,11 +69,12 @@ export function DrawingWorkbench(props: {
     models.some((option) => option.value === model) &&
     !modelsQuery.isError &&
     !keysQuery.isError &&
+    !presets.isFetching &&
     Boolean(selectedPreset)
   useEffect(() => () => abortRef.current?.abort(), [])
 
   async function start() {
-    if (!canStart || !selectedKey || abortRef.current) return
+    if (!canStart || !selectedKey || !selectedPreset || abortRef.current) return
     const request = new AbortController()
     abortRef.current = request
     const prompt = selectedPrompt
@@ -80,7 +83,7 @@ export function DrawingWorkbench(props: {
       let queued: Awaited<ReturnType<typeof runDrawing>>
       try {
         queued = await runDrawing(
-          { token_id: selectedKey.id, model, preset },
+          { token_id: selectedKey.id, model, preset: selectedPreset.id },
           request.signal
         )
       } catch {
@@ -178,22 +181,36 @@ export function DrawingWorkbench(props: {
         <div className='grid min-w-0 gap-1.5'>
           <span className='font-medium'>{t('Drawing prompt')}</span>
           <Select
-            value={preset}
+            value={selectedPreset?.id ?? ''}
             onValueChange={(value) => {
               setPreset(value ?? '')
               setRun(undefined)
             }}
-            disabled={running || !presets.data?.length}
+            disabled={
+              running || !presets.isSuccess || presets.data.length === 0
+            }
           >
             <SelectTrigger aria-label={t('Drawing prompt')} className='w-full'>
               <SelectValue>
-                {preset ? presetLabel(t, preset) : t('Choose a drawing prompt')}
+                {selectedPreset
+                  ? drawingPresetTitle(
+                      t,
+                      selectedPreset.id,
+                      selectedPreset.title,
+                      selectedPreset.custom_review
+                    )
+                  : t('Choose a drawing prompt')}
               </SelectValue>
             </SelectTrigger>
             <SelectContent>
               {presets.data?.map((item) => (
                 <SelectItem key={item.id} value={item.id}>
-                  {presetLabel(t, item.id)}
+                  {drawingPresetTitle(
+                    t,
+                    item.id,
+                    item.title,
+                    item.custom_review
+                  )}
                 </SelectItem>
               ))}
             </SelectContent>
@@ -225,7 +242,21 @@ export function DrawingWorkbench(props: {
           onDetail={props.onComplete}
         />
       )}
-      {(keysQuery.isError || modelsQuery.isError || presets.isError) && (
+      {presets.isPending && <p role='status'>{t('Loading')}</p>}
+      {presets.isError && (
+        <div className='flex flex-wrap items-center gap-2 text-sm'>
+          <p role='alert'>{t('Could not load drawing prompts.')}</p>
+          <Button variant='outline' onClick={() => void presets.refetch()}>
+            {t('Retry')}
+          </Button>
+        </div>
+      )}
+      {presets.isSuccess && presets.data.length === 0 && (
+        <p className='text-muted-foreground text-sm'>
+          {t('No enabled drawing prompts.')}
+        </p>
+      )}
+      {(keysQuery.isError || modelsQuery.isError) && (
         <p role='alert'>{t('Could not load detection options.')}</p>
       )}
     </section>

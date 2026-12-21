@@ -102,11 +102,17 @@ it('shows settings only for administrators and filters the model table by pricin
   expect(
     screen.queryByRole('button', { name: 'Detection dashboard settings' })
   ).not.toBeInTheDocument()
+  expect(
+    screen.queryByRole('button', { name: 'Drawing prompt bank' })
+  ).not.toBeInTheDocument()
   expect(read).not.toHaveBeenCalledWith(
     '/api/option/model-detection',
     expect.anything()
   )
   useAuthStore.getState().auth.setUser({ ...ordinary, role: ROLE.ADMIN })
+  expect(
+    await screen.findByRole('button', { name: 'Drawing prompt bank' })
+  ).toBeVisible()
   await user.click(
     await screen.findByRole('button', { name: 'Detection dashboard settings' })
   )
@@ -448,7 +454,7 @@ it('changes the drawing history scope independently of the selected drawing targ
     }
     if (path.endsWith('/presets')) {
       return {
-        data: { success: true, data: [{ id: 'lighthouse', version: '1' }] },
+        data: { success: true, data: [] },
       }
     }
     throw new Error(path)
@@ -487,6 +493,7 @@ it('keeps drawing selections localized and displays the completed sample inline'
   const preset = {
     id: 'solar-eclipse',
     version: '1',
+    title: 'Solar eclipse',
     prompt: '绘制日食。',
     request_prompt: prompt,
   }
@@ -610,11 +617,144 @@ async function chooseDrawingTarget() {
   }
 }
 
-function mockDrawingOptions(round?: {
-  id: string
-  detail: () => Promise<{ data: unknown }>
-}) {
+it('removes a selected preset from new runs after an administrator disables it', async () => {
+  const user = userEvent.setup()
+  useAuthStore
+    .getState()
+    .auth.setUser({ id: 1, username: 'tester', role: ROLE.ADMIN })
+  const preset = {
+    id: 'lighthouse',
+    version: '1',
+    title: 'Coastal lighthouse',
+    prompt: 'Draw a lighthouse.',
+    checks: [],
+    enabled: true,
+  }
+  let enabled = true
+  mockDrawingOptions(undefined, (path) => {
+    if (path === '/api/option/model-detection/drawing/presets') {
+      return {
+        data: { success: true, data: { presets: [{ ...preset, enabled }] } },
+      }
+    }
+    if (path === '/api/user/model-detection/drawing/presets' && !enabled) {
+      return { data: { success: true, data: [] } }
+    }
+  })
+  vi.spyOn(api, 'put').mockImplementation(async () => {
+    enabled = false
+    return {
+      data: { success: true, data: { presets: [{ ...preset, enabled }] } },
+    }
+  })
+  const post = vi.spyOn(api, 'post')
+  const { workbench, start } = await chooseDrawingTarget()
+  expect(start).toBeEnabled()
+  await user.click(screen.getByRole('button', { name: 'Drawing prompt bank' }))
+  const dialog = await screen.findByRole('dialog', {
+    name: 'Drawing prompt bank',
+  })
+  await user.click(
+    await within(dialog).findByRole('switch', { name: 'Enabled' })
+  )
+  await user.click(within(dialog).getByRole('button', { name: 'Save changes' }))
+  await waitFor(() => expect(dialog).not.toBeInTheDocument())
+  expect(
+    await workbench.findByText('No enabled drawing prompts.')
+  ).toBeVisible()
+  expect(
+    workbench.getByRole('combobox', { name: 'Drawing prompt' })
+  ).toHaveTextContent('Choose a drawing prompt')
+  expect(start).toBeDisabled()
+  await user.click(start)
+  expect(post).not.toHaveBeenCalled()
+})
+
+it('uses the current custom title in the picker and the recorded title and check in history detail', async () => {
+  const user = userEvent.setup()
+  const preset = {
+    id: 'solar-eclipse',
+    version: 'new',
+    title: 'New eclipse title',
+    prompt: 'New eclipse prompt',
+    custom_review: true,
+  }
+  const round = {
+    ...artwork,
+    preset_id: preset.id,
+    preset_version: 'old',
+    has_artwork: false,
+  }
+  mockDrawingOptions(
+    {
+      id: round.id,
+      detail: async () => ({
+        data: {
+          success: true,
+          data: {
+            round,
+            snapshot: {
+              preset_title: 'Recorded eclipse title',
+              custom_review: true,
+              visual_review: ['moon_direction'],
+            },
+          },
+        },
+      }),
+    },
+    (path) => {
+      if (path.endsWith('/presets')) {
+        return { data: { success: true, data: [preset] } }
+      }
+      if (path.endsWith('/history')) {
+        return { data: { success: true, data: { items: [round], next: '' } } }
+      }
+    }
+  )
+  renderDashboard({ tab: 'drawing' })
+  const picker = screen.getByRole('combobox', { name: 'Drawing prompt' })
+  await waitFor(() => expect(picker).toBeEnabled())
+  await user.click(picker)
+  await user.click(await screen.findByRole('option', { name: preset.title }))
+  expect(picker).toHaveTextContent(preset.title)
+  expect(await screen.findByText(preset.prompt)).toBeVisible()
+  const history = screen.getByRole('region', { name: 'Detection history' })
+  expect(within(history).getByText('Solar eclipse')).toBeVisible()
+  expect(within(history).queryByText(preset.title)).not.toBeInTheDocument()
+  await user.click(within(history).getByRole('button', { name: 'Details' }))
+  const detail = await screen.findByRole('dialog')
+  expect(
+    await within(detail).findByText(/Recorded eclipse title.*old/)
+  ).toBeVisible()
+  expect(within(detail).getByText('moon_direction')).toBeVisible()
+})
+
+it('uses a provided title for an unknown drawing prompt without a custom-review flag', async () => {
+  const user = userEvent.setup()
+  const preset = { id: 'a'.repeat(32), version: '1', title: 'Ring animation' }
+  mockDrawingOptions(undefined, (path) => {
+    if (path.endsWith('/presets')) {
+      return { data: { success: true, data: [preset] } }
+    }
+  })
+  renderDashboard({ tab: 'drawing' })
+  const picker = screen.getByRole('combobox', { name: 'Drawing prompt' })
+  await waitFor(() => expect(picker).toBeEnabled())
+  await user.click(picker)
+  await user.click(await screen.findByRole('option', { name: preset.title }))
+  expect(picker).toHaveTextContent(preset.title)
+})
+
+function mockDrawingOptions(
+  round?: {
+    id: string
+    detail: () => Promise<{ data: unknown }>
+  },
+  override?: (path: string) => { data: unknown } | undefined
+) {
   vi.spyOn(api, 'get').mockImplementation(async (path) => {
+    const response = override?.(path)
+    if (response) return response
     if (round && path.endsWith(`/history/${round.id}`)) return round.detail()
     if (round && path.endsWith(`/history/${round.id}/artwork`)) {
       return { data: new Blob(['gif'], { type: 'image/gif' }) }

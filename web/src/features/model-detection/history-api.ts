@@ -7,7 +7,13 @@ import { requireServerSuccess } from '@/lib/server-error-message'
 import { reportSchema } from './api'
 
 const endpoint = '/api/user/model-detection'
+const managedPresetsEndpoint = '/api/option/model-detection/drawing/presets'
 export const historyKey = ['model-detection-history'] as const
+export const drawingPresetsKey = [...historyKey, 'presets'] as const
+export const managedDrawingPresetsKey = [
+  ...historyKey,
+  'managed-drawing-presets',
+] as const
 export const executionSchema = z.enum([
   'running',
   'completed',
@@ -58,6 +64,8 @@ const detailSchema = z.object({
     report: reportSchema.optional(),
     elapsed_ms: z.number().optional(),
     prompt: z.string().optional(),
+    preset_title: z.string().optional(),
+    custom_review: z.boolean().optional(),
     visual_review: z.array(z.string()).optional(),
     samples: z
       .array(
@@ -178,28 +186,67 @@ export async function getDetectionArtwork(
   return response.data
 }
 
+const drawingPresetSchema = z.object({
+  id: z.string(),
+  version: z.string(),
+  title: z.string().optional(),
+  prompt: z.string().optional(),
+  request_prompt: z.string().optional(),
+  checks: z.array(z.string()).default([]),
+  custom_review: z.boolean().optional(),
+})
+const managedPresetsSchema = z.object({
+  presets: z.array(
+    drawingPresetSchema.extend({
+      title: z.string(),
+      prompt: z.string(),
+      enabled: z.boolean(),
+    })
+  ),
+})
+
+export type DrawingPreset = z.infer<typeof drawingPresetSchema>
+export type ManagedDrawingPreset = z.infer<
+  typeof managedPresetsSchema
+>['presets'][number]
+
+type DrawingPresetInput = Pick<
+  ManagedDrawingPreset,
+  'title' | 'prompt' | 'checks' | 'enabled'
+> & { id?: string }
+
 export function getDrawingPresets(signal: AbortSignal) {
-  return read(
-    '/drawing/presets',
-    z.array(
-      z.object({
-        id: z.string(),
-        version: z.string(),
-        prompt: z.string().optional(),
-        request_prompt: z.string().optional(),
-        checks: z.array(z.string()).default([]),
-      })
-    ),
-    signal
-  )
+  return read('/drawing/presets', z.array(drawingPresetSchema), signal)
 }
 
 export function useDrawingPresets() {
   return useQuery({
-    queryKey: [...historyKey, 'presets'],
+    queryKey: drawingPresetsKey,
     queryFn: ({ signal }) => getDrawingPresets(signal),
-    staleTime: Infinity,
   })
+}
+
+export async function getManagedDrawingPresets(signal: AbortSignal) {
+  const { data } = await api.get(managedPresetsEndpoint, {
+    signal,
+    disableDuplicate: true,
+  })
+  requireServerSuccess(data)
+  return managedPresetsSchema.parse(data.data)
+}
+
+export async function saveDrawingPresets(presets: DrawingPresetInput[]) {
+  const { data } = await api.put(managedPresetsEndpoint, {
+    presets: presets.map(({ id, title, prompt, checks, enabled }) => ({
+      ...(id && { id }),
+      title,
+      prompt,
+      checks,
+      enabled,
+    })),
+  })
+  requireServerSuccess(data)
+  return managedPresetsSchema.parse(data.data)
 }
 
 export async function runDrawing(
@@ -217,9 +264,13 @@ export async function runDrawing(
 }
 
 export async function stopDrawing(id: string) {
-  const { data } = await api.post(`${endpoint}/drawing/stop`, { id }, {
-    timeout: 10_000,
-  })
+  const { data } = await api.post(
+    `${endpoint}/drawing/stop`,
+    { id },
+    {
+      timeout: 10_000,
+    }
+  )
   requireServerSuccess(data)
   return z.object({ cancelled: z.boolean() }).parse(data.data)
 }

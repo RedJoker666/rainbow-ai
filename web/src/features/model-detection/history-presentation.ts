@@ -61,7 +61,18 @@ export function presetLabel(t: TFunction, id: string) {
   }
 }
 
-export function drawingCheckLabel(t: TFunction, rule: string) {
+export function drawingPresetTitle(
+  t: TFunction,
+  id: string,
+  title: string | undefined,
+  customReview: boolean | undefined
+) {
+  const label = presetLabel(t, id)
+  return title && (customReview || label === id) ? title : label
+}
+
+function drawingCheckLabel(t: TFunction, rule: string, customReview = false) {
+  if (customReview) return rule
   switch (rule) {
     case 'flamingo_pair':
       return t('One large and one small flamingo')
@@ -92,6 +103,22 @@ export function drawingCheckLabel(t: TFunction, rule: string) {
     default:
       return rule
   }
+}
+
+export function drawingReviewEntries(
+  t: TFunction,
+  checks: string[],
+  customReview?: boolean
+) {
+  const occurrences = new Map<string, number>()
+  return checks.map((check) => {
+    const occurrence = (occurrences.get(check) ?? 0) + 1
+    occurrences.set(check, occurrence)
+    return {
+      key: `${occurrence}:${check}`,
+      label: drawingCheckLabel(t, check, customReview),
+    }
+  })
 }
 
 export function roundTone(round: DetectionRound) {

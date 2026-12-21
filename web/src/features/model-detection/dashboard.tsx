@@ -19,6 +19,7 @@ import {
 } from './dashboard-search'
 import { DashboardSettings, ReferenceBankUpdate } from './dashboard-settings'
 import { DetectionHistory } from './detection-history'
+import { DrawingPresetSettings } from './drawing-preset-settings'
 import { DrawingWorkbench } from './drawing-workbench'
 import { historyKey, useDrawingPresets } from './history-api'
 import { HistoryDetail } from './history-detail'
@@ -50,6 +51,7 @@ export function DetectionDashboard(props: {
       <SectionPageLayout.Title>{t('Model detection')}</SectionPageLayout.Title>
       <SectionPageLayout.Actions>
         {isAdmin && <ReferenceBankUpdate />}
+        {isAdmin && <DrawingPresetSettings />}
         {isAdmin && <DashboardSettings />}
       </SectionPageLayout.Actions>
       <SectionPageLayout.Content>
@@ -176,7 +178,7 @@ function DrawingPanel(props: {
           props.onSearch({ drawingMine: drawingMine || undefined })
         }
         preset={props.search.preset ?? ''}
-        presets={presets.data}
+        presets={presets.data ?? []}
         onPreset={(preset) => props.onSearch({ preset: preset || undefined })}
         onDetail={props.onDetail}
       />
