@@ -10,6 +10,7 @@ import (
 	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/pkg/modeldetection"
 	"github.com/QuantumNous/new-api/service"
+	"github.com/QuantumNous/new-api/setting/ratio_setting"
 	"github.com/gin-gonic/gin"
 )
 
@@ -24,7 +25,11 @@ func GetModelDetectionSettings(c *gin.Context) {
 	}
 	targets := make([]model.ModelDetectionTarget, 0)
 	seen := make(map[model.ModelDetectionTarget]bool)
+	configuredGroups := ratio_setting.GetGroupRatioCopy()
 	for _, ability := range abilities {
+		if _, configured := configuredGroups[ability.Group]; !configured {
+			continue
+		}
 		target := model.ModelDetectionTarget{TargetGroup: ability.Group, TargetModel: ability.Model}
 		if ability.Group == "" || ability.Group == "auto" || ability.Model == "" || !validDetectionTargetNames(ability.Group, ability.Model) || seen[target] {
 			continue

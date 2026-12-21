@@ -757,6 +757,36 @@ func TestModelDetectionPinnedRelayAccounting(t *testing.T) {
 	})
 	adminSession, err := service.CreateLoginSession(admin.Id, "password", "127.0.0.1", "polling-test")
 	require.NoError(t, err)
+	t.Run("settings follow the current group registry", func(t *testing.T) {
+		originalRatios := ratio_setting.GroupRatio2JSONString()
+		t.Cleanup(func() { require.NoError(t, ratio_setting.UpdateGroupRatioByJSONString(originalRatios)) })
+		retired := model.Ability{Group: "retired-detection", Model: "legacy-model", ChannelId: selectedChannelID, Enabled: true}
+		require.NoError(t, model.DB.Create(&retired).Error)
+		t.Cleanup(func() { require.NoError(t, model.DB.Delete(&retired).Error) })
+		getTargets := func() []model.ModelDetectionTarget {
+			t.Helper()
+			req := httptest.NewRequest(http.MethodGet, "/settings", nil)
+			req.Header.Set("Authorization", "Bearer "+adminSession.AccessToken)
+			req.Header.Set("X-Auth-Session", adminSession.Session.SID)
+			res := httptest.NewRecorder()
+			engine.ServeHTTP(res, req)
+			require.Equal(t, http.StatusOK, res.Code, res.Body.String())
+			var response struct {
+				Data struct {
+					Targets []model.ModelDetectionTarget `json:"targets"`
+				} `json:"data"`
+			}
+			require.NoError(t, common.Unmarshal(res.Body.Bytes(), &response))
+			return response.Data.Targets
+		}
+		retiredTarget := model.ModelDetectionTarget{TargetGroup: retired.Group, TargetModel: retired.Model}
+		require.NoError(t, ratio_setting.UpdateGroupRatioByJSONString(`{"default":1,"retired-detection":1}`))
+		assert.Contains(t, getTargets(), retiredTarget)
+		require.NoError(t, ratio_setting.UpdateGroupRatioByJSONString(`{"default":1}`))
+		targets := getTargets()
+		assert.Contains(t, targets, selected[0])
+		assert.NotContains(t, targets, retiredTarget)
+	})
 	adminIdentity, err := service.ParseAccessToken(adminSession.AccessToken)
 	require.NoError(t, err)
 	writeSettings := func(body []byte, proof string) *httptest.ResponseRecorder {

@@ -66,7 +66,7 @@ it('shows settings only for administrators and filters the model table by pricin
   const user = userEvent.setup()
   const settings = {
     display: [],
-    poll: [],
+    poll: [{ group: 'retired', model: 'legacy' }],
     enabled: false,
     interval_minutes: 10,
   }
@@ -107,19 +107,42 @@ it('shows settings only for administrators and filters the model table by pricin
   })
   expect(await within(dialog).findByText('alpha')).toBeVisible()
   expect(within(dialog).getByText('beta')).toBeVisible()
+  const retiredRow = within(dialog).getByRole('row', { name: /legacy/i })
+  expect(within(retiredRow).getByText(/Unavailable/)).toBeVisible()
+  expect(
+    within(retiredRow).getByRole('checkbox', {
+      name: 'Display retired / legacy',
+    })
+  ).toHaveAttribute('aria-disabled', 'true')
+  const retiredPoll = within(retiredRow).getByRole('checkbox', {
+    name: 'Poll model retired / legacy',
+  })
+  expect(retiredPoll).toBeChecked()
   expect(within(dialog).getAllByRole('spinbutton')).toHaveLength(1)
   await user.click(
     within(dialog).getByRole('combobox', { name: 'Filter by pricing group' })
   )
+  expect(
+    screen.queryByRole('option', { name: 'retired' })
+  ).not.toBeInTheDocument()
   await user.click(screen.getByRole('option', { name: 'premium' }))
   expect(within(dialog).queryByText('alpha')).not.toBeInTheDocument()
   await user.click(
     within(dialog).getByRole('checkbox', { name: 'Display premium / beta' })
   )
+  await user.click(
+    within(dialog).getByRole('combobox', { name: 'Filter by pricing group' })
+  )
+  await user.click(screen.getByRole('option', { name: 'All model groups' }))
+  await user.click(
+    within(dialog).getByRole('checkbox', {
+      name: 'Poll model retired / legacy',
+    })
+  )
   await user.click(within(dialog).getByRole('button', { name: 'Save changes' }))
   expect(save).toHaveBeenCalledWith(
     '/api/option/model-detection',
-    { ...settings, display: [{ group: 'premium', model: 'beta' }] },
+    { ...settings, display: [{ group: 'premium', model: 'beta' }], poll: [] },
     expect.anything()
   )
 })
@@ -515,9 +538,7 @@ it('keeps drawing selections localized and displays the completed sample inline'
     await user.click(
       screen.getByRole('combobox', { name: zh.translation['API key'] })
     )
-    await user.click(
-      await screen.findByRole('option', { name: /Shared key/ })
-    )
+    await user.click(await screen.findByRole('option', { name: /Shared key/ }))
     await user.click(
       screen.getByRole('combobox', { name: zh.translation.Model })
     )

@@ -162,13 +162,13 @@ function SettingsForm(props: {
   )
   const displayKeys = new Set(settings.display?.map(targetKey))
   const pollKeys = new Set(settings.poll.map(targetKey))
-  const groups = [
-    ...new Set([...targets.values()].map((target) => target.group)),
-  ]
+  const availableKeys = new Set(props.targets.map(targetKey))
+  const groups = [...new Set(props.targets.map((target) => target.group))]
+  const activeGroup = group !== null && groups.includes(group) ? group : null
   const search = filter.trim().toLowerCase()
   const visible = [...targets].filter(
     ([, target]) =>
-      (group === null || target.group === group) &&
+      (activeGroup === null || target.group === activeGroup) &&
       `${target.group} ${target.model}`.toLowerCase().includes(search)
   )
   const mutation = useMutation({
@@ -254,7 +254,7 @@ function SettingsForm(props: {
         </label>
         <div className='grid gap-3 sm:grid-cols-[minmax(0,1fr)_minmax(0,2fr)]'>
           <Select
-            value={group === null ? '' : `group:${group}`}
+            value={activeGroup === null ? '' : `group:${activeGroup}`}
             onValueChange={(value) => setGroup(value ? value.slice(6) : null)}
           >
             <SelectTrigger
@@ -294,6 +294,7 @@ function SettingsForm(props: {
                   <TableCell className='px-3 py-2 break-all whitespace-normal'>
                     <div className='text-muted-foreground text-xs'>
                       {target.group}
+                      {!availableKeys.has(key) && ` · ${t('Unavailable')}`}
                     </div>
                     {target.model}
                   </TableCell>
@@ -302,7 +303,8 @@ function SettingsForm(props: {
                       aria-label={`${t('Display')} ${target.group} / ${target.model}`}
                       disabled={
                         settings.display === null ||
-                        (!displayKeys.has(key) && displayKeys.size >= 64)
+                        (!displayKeys.has(key) &&
+                          (!availableKeys.has(key) || displayKeys.size >= 64))
                       }
                       checked={
                         settings.display === null || displayKeys.has(key)
@@ -323,7 +325,10 @@ function SettingsForm(props: {
                     <Checkbox
                       aria-label={`${t('Poll model')} ${target.group} / ${target.model}`}
                       checked={pollKeys.has(key)}
-                      disabled={!pollKeys.has(key) && pollKeys.size >= 64}
+                      disabled={
+                        !pollKeys.has(key) &&
+                        (!availableKeys.has(key) || pollKeys.size >= 64)
+                      }
                       onCheckedChange={(checked) =>
                         setSettings({
                           ...settings,
