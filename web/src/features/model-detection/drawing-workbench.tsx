@@ -17,13 +17,17 @@ import { Spinner } from '@/components/ui/spinner'
 import { getDetectionKeyModels, getDetectionKeys } from './api'
 import {
   getDetectionDetail,
-  historyKey,
   runDrawing,
   stopDrawing,
   useDrawingPresets,
 } from './history-api'
 import { ArtworkImage, HtmlArtworkPreview } from './history-detail'
-import { failureLabel, presetLabel } from './history-presentation'
+import {
+  executionLabel,
+  failureLabel,
+  presetLabel,
+  roundTone,
+} from './history-presentation'
 import { SamplePrompt } from './sample-card'
 
 export function DrawingWorkbench(props: {
@@ -73,24 +77,27 @@ export function DrawingWorkbench(props: {
     const prompt = selectedPrompt
     setRun({ prompt, state: 'running' })
     try {
-      const queued = await runDrawing(
-        { token_id: selectedKey.id, model, preset },
-        request.signal
-      )
+      let queued: Awaited<ReturnType<typeof runDrawing>>
+      try {
+        queued = await runDrawing(
+          { token_id: selectedKey.id, model, preset },
+          request.signal
+        )
+      } catch {
+        if (!request.signal.aborted) setRun({ prompt, state: 'submit-failed' })
+        return
+      }
       if (request.signal.aborted) return
       setRun({ prompt, state: 'running', id: queued.id })
-      let terminal = false
       for (let i = 0; i < 320; i += 1) {
         await new Promise<void>((resolve) => {
-          const timer = setTimeout(resolve, 1500)
-          request.signal.addEventListener(
-            'abort',
-            () => {
-              clearTimeout(timer)
-              resolve()
-            },
-            { once: true }
-          )
+          const timer = setTimeout(finish, 1500)
+          function finish() {
+            clearTimeout(timer)
+            request.signal.removeEventListener('abort', finish)
+            resolve()
+          }
+          request.signal.addEventListener('abort', finish)
         })
         if (request.signal.aborted) return
         let detail
@@ -100,21 +107,12 @@ export function DrawingWorkbench(props: {
           if (request.signal.aborted) return
           continue
         }
-        const execution = detail.round.execution
-        if (execution === 'running') continue
-        terminal = true
-        if (execution === 'completed') {
-          setRun({ prompt, state: 'finished', id: queued.id })
-        } else if (execution === 'cancelled') {
-          setRun({ prompt, state: 'cancelled' })
-        } else {
-          setRun({ prompt, state: 'failed' })
-        }
-        break
+        if (request.signal.aborted) return
+        if (detail.round.execution === 'running') continue
+        setRun({ prompt, state: 'terminal', id: queued.id, detail })
+        return
       }
-      if (!terminal) setRun({ prompt, state: 'failed' })
-    } catch {
-      if (!request.signal.aborted) setRun({ prompt, state: 'failed' })
+      setRun({ prompt, state: 'monitor-unavailable', id: queued.id })
     } finally {
       abortRef.current = null
       props.onHistoryChanged()
@@ -209,7 +207,7 @@ export function DrawingWorkbench(props: {
                 void stopDrawing(run.id).catch(() => {})
               }
               abortRef.current?.abort()
-              setRun({ prompt: run.prompt, state: 'cancelled' })
+              setRun({ prompt: run.prompt, state: 'cancelled', id: run.id })
             }}
           >
             {t('Stop detection')}
@@ -236,8 +234,14 @@ export function DrawingWorkbench(props: {
 
 type DrawingRun = { prompt: string } & (
   | { state: 'running'; id?: string }
-  | { state: 'failed' | 'cancelled' }
-  | { state: 'finished'; id: string }
+  | { state: 'cancelled'; id?: string }
+  | { state: 'submit-failed' }
+  | { state: 'monitor-unavailable'; id: string }
+  | {
+      state: 'terminal'
+      id: string
+      detail: Awaited<ReturnType<typeof getDetectionDetail>>
+    }
 )
 
 function DrawingSampleCard(props: {
@@ -248,15 +252,13 @@ function DrawingSampleCard(props: {
   const { t } = useTranslation()
   const run = props.run
   const running = run?.state === 'running'
-  const roundID = run?.state === 'finished' ? run.id : ''
-  const detail = useQuery({
-    queryKey: [...historyKey, 'detail', roundID],
-    queryFn: ({ signal }) => getDetectionDetail(roundID, signal),
-    enabled: Boolean(roundID),
-    meta: { errorToast: false },
-  })
-  const prompt =
-    detail.data?.snapshot.prompt || run?.prompt || props.selectedPrompt
+  const roundID = run && 'id' in run ? run.id : undefined
+  const detail = run?.state === 'terminal' ? run.detail : undefined
+  const round = detail?.round
+  const execution = round?.execution
+  const cancelled = run?.state === 'cancelled' || execution === 'cancelled'
+  const hasArtwork = execution === 'completed' && round?.has_artwork
+  const prompt = detail?.snapshot.prompt || run?.prompt || props.selectedPrompt
   return (
     <Card
       role='region'
@@ -267,18 +269,22 @@ function DrawingSampleCard(props: {
         <h2 className='font-mono text-sm font-semibold'>
           {t('Drawing sample')}
         </h2>
-        {run?.state === 'cancelled' && (
+        {cancelled && (
           <StatusBadge
             label={t('Cancelled')}
             variant='warning'
             copyable={false}
+            role='status'
           />
         )}
-        {detail.data?.round.has_artwork && (
+        {round && !cancelled && (
           <StatusBadge
-            label={t('Rendered')}
-            variant='success'
+            label={
+              hasArtwork ? t('Rendered') : executionLabel(t, round.execution)
+            }
+            variant={roundTone(round)}
             copyable={false}
+            role='status'
           />
         )}
       </CardHeader>
@@ -298,24 +304,30 @@ function DrawingSampleCard(props: {
               {t('Drawing in progress…')}
             </div>
           )}
-          {detail.data?.snapshot.reply ? (
-            <HtmlArtworkPreview reply={detail.data.snapshot.reply} />
-          ) : (
-            detail.data?.round.has_artwork && <ArtworkImage id={roundID} />
-          )}
-          {roundID && detail.isPending && <p role='status'>{t('Loading')}</p>}
-          {detail.isError && (
-            <p role='alert'>{t('Could not load detection history.')}</p>
-          )}
+          {execution === 'completed' &&
+            (detail?.snapshot.reply ? (
+              <HtmlArtworkPreview reply={detail.snapshot.reply} />
+            ) : (
+              hasArtwork && roundID && <ArtworkImage id={roundID} />
+            ))}
           {!run && (
             <p className='text-muted-foreground text-sm'>{t('Ready')}</p>
           )}
-          {run?.state === 'failed' && (
-            <p role='alert'>{t('Drawing detection failed.')}</p>
-          )}
-          {detail.data && !detail.data.round.has_artwork && (
+          {run?.state === 'submit-failed' && (
             <p role='alert' className='text-destructive text-sm'>
-              {failureLabel(t, detail.data.round.failure ?? '')}
+              {t('Could not start drawing detection.')}
+            </p>
+          )}
+          {run?.state === 'monitor-unavailable' && (
+            <p role='alert' className='text-muted-foreground text-sm'>
+              {t(
+                'Could not confirm the drawing result. Check the history details.'
+              )}
+            </p>
+          )}
+          {(execution === 'failed' || execution === 'interrupted') && (
+            <p role='alert' className='text-destructive text-sm'>
+              {failureLabel(t, round?.failure ?? execution)}
             </p>
           )}
         </div>

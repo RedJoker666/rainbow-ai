@@ -131,6 +131,8 @@ export function failureLabel(t: TFunction, code: string) {
       return t('Insufficient quota')
     case 'sample_timeout':
       return t('The sample did not finish.')
+    case 'interrupted':
+      return t('Detection was interrupted.')
     case 'upstream_failed':
       return t('The request failed.')
     case 'request_rejected':

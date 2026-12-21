@@ -1,5 +1,12 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
-import { act, render, screen, waitFor, within } from '@testing-library/react'
+import {
+  act,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+  within,
+} from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import i18next from 'i18next'
 import { useState } from 'react'
@@ -58,6 +65,7 @@ function renderDashboard(initial: DashboardSearch = {}) {
 }
 
 afterEach(() => {
+  vi.useRealTimers()
   useAuthStore.getState().auth.setUser(null)
   vi.restoreAllMocks()
 })
@@ -573,4 +581,225 @@ it('keeps drawing selections localized and displays the completed sample inline'
     finish()
     await act(() => i18next.changeLanguage('en'))
   }
+})
+
+async function chooseDrawingTarget() {
+  const user = userEvent.setup()
+  renderDashboard({ tab: 'drawing' })
+  const workbench = within(
+    screen.getByRole('region', { name: 'Drawing detection' })
+  )
+  await waitFor(() =>
+    expect(workbench.getByRole('combobox', { name: 'API key' })).toBeEnabled()
+  )
+  await user.click(workbench.getByRole('combobox', { name: 'API key' }))
+  await user.click(await screen.findByRole('option', { name: /Shared key/ }))
+  await waitFor(() =>
+    expect(workbench.getByRole('combobox', { name: 'Model' })).toBeEnabled()
+  )
+  await user.click(workbench.getByRole('combobox', { name: 'Model' }))
+  await user.click(await screen.findByRole('option', { name: 'drawing-model' }))
+  await user.click(workbench.getByRole('combobox', { name: 'Drawing prompt' }))
+  await user.click(
+    await screen.findByRole('option', { name: 'Coastal lighthouse' })
+  )
+  return {
+    workbench,
+    start: workbench.getByRole('button', { name: 'Start drawing detection' }),
+    sample: within(workbench.getByRole('region', { name: 'Drawing sample' })),
+  }
+}
+
+function mockDrawingOptions(round?: {
+  id: string
+  detail: () => Promise<{ data: unknown }>
+}) {
+  vi.spyOn(api, 'get').mockImplementation(async (path) => {
+    if (round && path.endsWith(`/history/${round.id}`)) return round.detail()
+    if (round && path.endsWith(`/history/${round.id}/artwork`)) {
+      return { data: new Blob(['gif'], { type: 'image/gif' }) }
+    }
+    let data: unknown
+    switch (path.split('/').at(-1)) {
+      case 'keys':
+        data = {
+          items: [{ id: 1, name: 'Shared key', group: 'default' }],
+          total: 1,
+        }
+        break
+      case 'key-models':
+        data = ['drawing-model']
+        break
+      case 'presets':
+        data = [
+          { id: 'lighthouse', version: '1', prompt: 'Draw a lighthouse.' },
+        ]
+        break
+      case 'history':
+        data = { items: [], next: '' }
+        break
+      default:
+        throw new Error(`Unexpected drawing request: ${path}`)
+    }
+    return { data: { success: true, data } }
+  })
+}
+
+async function startDrawingWithFakeTimers(start: HTMLElement) {
+  vi.useFakeTimers()
+  await act(async () => {
+    fireEvent.click(start)
+  })
+}
+
+it('keeps the queued drawing record when execution fails upstream', async () => {
+  const readDetail = vi.fn(async () => ({
+    data: {
+      success: true,
+      data: {
+        round: { ...failed, failure: 'upstream_failed' },
+        snapshot: { prompt: 'The prompt recorded for this failed run.' },
+      },
+    },
+  }))
+  mockDrawingOptions({ id: failed.id, detail: readDetail })
+  vi.spyOn(api, 'post').mockResolvedValue({
+    data: { success: true, data: { id: failed.id } },
+  })
+  const { start, sample } = await chooseDrawingTarget()
+
+  await startDrawingWithFakeTimers(start)
+  await act(() => vi.advanceTimersByTimeAsync(1500))
+  vi.useRealTimers()
+
+  expect(await sample.findByRole('alert')).toHaveTextContent(
+    'The request failed.'
+  )
+  expect(readDetail).toHaveBeenCalledTimes(1)
+  const details = sample.getByRole('button', { name: 'View details' })
+  const user = userEvent.setup()
+  await user.click(details)
+  const dialog = await screen.findByRole('dialog')
+  await user.click(await within(dialog).findByText('Prompt sent to the model'))
+  expect(
+    await within(dialog).findByText('The prompt recorded for this failed run.')
+  ).toBeVisible()
+})
+
+it('keeps drawing history accessible after stopping a queued run', async () => {
+  mockDrawingOptions()
+  const post = vi.spyOn(api, 'post').mockImplementation(async (path) => ({
+    data: {
+      success: true,
+      data: path.endsWith('/stop') ? { cancelled: true } : { id: failed.id },
+    },
+  }))
+  const { start, sample, workbench } = await chooseDrawingTarget()
+
+  await startDrawingWithFakeTimers(start)
+  await act(async () => {
+    fireEvent.click(workbench.getByRole('button', { name: 'Stop detection' }))
+  })
+
+  expect(sample.getByText('Cancelled')).toBeVisible()
+  expect(sample.getByRole('button', { name: 'View details' })).toBeEnabled()
+  expect(sample.queryByRole('alert')).not.toBeInTheDocument()
+  expect(post).toHaveBeenCalledWith(
+    expect.stringMatching(/drawing\/stop$/),
+    { id: failed.id },
+    expect.anything()
+  )
+})
+
+it('keeps drawing history when the status monitoring window expires', async () => {
+  mockDrawingOptions({
+    id: failed.id,
+    detail: async () => {
+      throw new Error('Offline')
+    },
+  })
+  const post = vi.spyOn(api, 'post').mockResolvedValue({
+    data: { success: true, data: { id: failed.id } },
+  })
+  const { start, sample } = await chooseDrawingTarget()
+
+  await startDrawingWithFakeTimers(start)
+  await act(() => vi.advanceTimersByTimeAsync(320 * 1500))
+
+  expect(sample.getByRole('alert')).toHaveTextContent(
+    'Could not confirm the drawing result. Check the history details.'
+  )
+  expect(sample.getByRole('button', { name: 'View details' })).toBeEnabled()
+  expect(post).toHaveBeenCalledTimes(1)
+})
+
+it('shows a drawing start error without details when submission is rejected', async () => {
+  mockDrawingOptions()
+  vi.spyOn(api, 'post').mockRejectedValue(new Error('Rejected request'))
+  const { start, sample } = await chooseDrawingTarget()
+
+  await userEvent.setup().click(start)
+
+  expect(await sample.findByRole('alert')).toHaveTextContent(
+    'Could not start drawing detection.'
+  )
+  expect(sample.queryByRole('button', { name: 'View details' })).toBeNull()
+})
+
+it('reaches drawing completion after a transient status lookup failure', async () => {
+  const readDetail = vi
+    .fn()
+    .mockRejectedValueOnce(new Error('Offline'))
+    .mockResolvedValue({
+      data: { success: true, data: { round: artwork, snapshot: {} } },
+    })
+  mockDrawingOptions({ id: artwork.id, detail: readDetail })
+  vi.spyOn(api, 'post').mockResolvedValue({
+    data: { success: true, data: { id: artwork.id } },
+  })
+  const { start, sample } = await chooseDrawingTarget()
+
+  await startDrawingWithFakeTimers(start)
+  await act(() => vi.advanceTimersByTimeAsync(1500))
+  expect(sample.getByRole('progressbar')).toBeVisible()
+  expect(sample.queryByRole('alert')).toBeNull()
+
+  await act(() => vi.advanceTimersByTimeAsync(1500))
+
+  expect(sample.getByText('Rendered')).toBeVisible()
+  expect(sample.queryByRole('progressbar')).toBeNull()
+  expect(sample.queryByRole('alert')).toBeNull()
+  expect(readDetail).toHaveBeenCalledTimes(2)
+})
+
+it('shows an interrupted drawing separately from an upstream failure', async () => {
+  mockDrawingOptions({
+    id: failed.id,
+    detail: async () => ({
+      data: {
+        success: true,
+        data: {
+          round: {
+            ...failed,
+            execution: 'interrupted',
+            failure: 'interrupted',
+          },
+          snapshot: {},
+        },
+      },
+    }),
+  })
+  vi.spyOn(api, 'post').mockResolvedValue({
+    data: { success: true, data: { id: failed.id } },
+  })
+  const { start, sample } = await chooseDrawingTarget()
+
+  await startDrawingWithFakeTimers(start)
+  await act(() => vi.advanceTimersByTimeAsync(1500))
+
+  expect(sample.getByText('Interrupted')).toBeVisible()
+  expect(sample.getByRole('alert')).toHaveTextContent(
+    'Detection was interrupted.'
+  )
+  expect(sample.getByRole('button', { name: 'View details' })).toBeEnabled()
 })
