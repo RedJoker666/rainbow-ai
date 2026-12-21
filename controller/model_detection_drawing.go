@@ -3,6 +3,7 @@ package controller
 import (
 	"context"
 	"net/http"
+	"slices"
 	"sync"
 	"time"
 
@@ -15,23 +16,13 @@ import (
 	"github.com/gin-gonic/gin"
 )
 
-type drawingPreset struct {
-	ID      string   `json:"id"`
-	Version string   `json:"version"`
-	Prompt  string   `json:"prompt"`
-	Checks  []string `json:"checks"`
-}
-
 // Drawing requests can take longer than fingerprint samples while preserving the
 // complete model response for the interactive preview.
 const drawingSampleTimeout = 165 * time.Second
 
-var drawingPresets = []drawingPreset{
-	{"flamingo-bike", "2", "创建一个 HTML，用 SVG 绘制一只大火烈鸟和一只小火烈鸟骑双人自行车的 2D 动画，不需要任何测试。", []string{"flamingo_pair", "tandem_bike", "wheel_rotation"}},
-	{"solar-eclipse", "2", "用 SVG 做一段日食循环动画，让月球从左向右掠过画面中央的太阳，依次呈现初亏、全食和复圆。", []string{"moon_direction", "occlusion", "eclipse_phases"}},
-	{"metro-transfer", "2", "用 SVG 做一段双线地铁动画，让两列车分别沿直轨和弯轨驶入同一座换乘站，依次停靠后按原顺序驶离。", []string{"track_following", "station_stop", "departure_order"}},
-	{"gear-train", "2", "用 SVG 做一段循环动画，让 8 齿、16 齿和 24 齿的三个齿轮依次啮合转动，最左侧齿轮顺时针匀速旋转。", []string{"tooth_counts", "opposite_rotation", "speed_ratio", "seamless_loop"}},
-}
+// Scheduled benchmark runs keep the fixed baseline; the editable bank is for
+// manually selected drawings and does not change the dashboard polling setup.
+var drawingPresets = model.DefaultModelDetectionDrawingPresets()
 
 var drawingCancelMu sync.Mutex
 var drawingCancels = map[string]context.CancelFunc{}
@@ -61,17 +52,34 @@ func cancelDrawing(id string) bool {
 }
 
 func ModelDetectionDrawingPresets(c *gin.Context) {
-	if detectionHistoryAuthorized(c) {
-		presets := make([]struct {
-			drawingPreset
-			RequestPrompt string `json:"request_prompt"`
-		}, len(drawingPresets))
-		for i, preset := range drawingPresets {
-			presets[i].drawingPreset = preset
-			presets[i].RequestPrompt = preset.Prompt
-		}
-		common.ApiSuccess(c, presets)
+	if !detectionHistoryAuthorized(c) {
+		return
 	}
+	bank, err := model.ReadModelDetectionDrawingPresets(c.Request.Context())
+	if err != nil {
+		detectionHistoryError(c, err)
+		return
+	}
+	type publicPreset struct {
+		ID            string   `json:"id"`
+		Version       string   `json:"version"`
+		Title         string   `json:"title,omitempty"`
+		Prompt        string   `json:"prompt"`
+		RequestPrompt string   `json:"request_prompt"`
+		Checks        []string `json:"checks"`
+		CustomReview  bool     `json:"custom_review,omitempty"`
+	}
+	presets := make([]publicPreset, 0, len(bank))
+	for _, preset := range bank {
+		if preset.Enabled {
+			presets = append(presets, publicPreset{
+				ID: preset.ID, Version: preset.Version, Title: preset.Title, Prompt: preset.Prompt,
+				RequestPrompt: preset.Prompt, Checks: preset.Checks, CustomReview: preset.CustomReview,
+			})
+		}
+	}
+	c.Header("Cache-Control", "private, no-store")
+	common.ApiSuccess(c, presets)
 }
 
 func StartModelDetectionDrawing(c *gin.Context) {
@@ -89,22 +97,23 @@ func StartModelDetectionDrawing(c *gin.Context) {
 		c.JSON(http.StatusBadRequest, gin.H{"code": "invalid_target"})
 		return
 	}
-	var preset drawingPreset
-	for _, candidate := range drawingPresets {
-		if candidate.ID == presetID {
-			preset = candidate
-			break
-		}
-	}
-	if preset.ID == "" {
-		c.JSON(http.StatusBadRequest, gin.H{"code": "invalid_preset"})
-		return
-	}
 	_, user, err := service.ValidateLoginSession(identity)
 	if err != nil {
 		c.JSON(http.StatusForbidden, gin.H{"code": "target_unavailable"})
 		return
 	}
+	requestCtx := c.Request.Context()
+	bank, err := model.ReadModelDetectionDrawingPresets(requestCtx)
+	if err != nil {
+		detectionHistoryError(c, err)
+		return
+	}
+	index := slices.IndexFunc(bank, func(preset model.ModelDetectionDrawingPreset) bool { return preset.ID == presetID && preset.Enabled })
+	if index < 0 {
+		c.JSON(http.StatusBadRequest, gin.H{"code": "invalid_preset"})
+		return
+	}
+	preset := bank[index]
 	token, err := model.GetTokenByIds(tokenID, user.Id)
 	if err != nil {
 		c.JSON(http.StatusForbidden, gin.H{"code": "target_unavailable"})
@@ -115,7 +124,6 @@ func StartModelDetectionDrawing(c *gin.Context) {
 		c.JSON(http.StatusForbidden, gin.H{"code": "target_unavailable"})
 		return
 	}
-	requestCtx := c.Request.Context()
 	target, ok := selectDetectionTarget(requestCtx, user, token, name)
 	if !ok || !target.stillAvailable(requestCtx) {
 		c.JSON(http.StatusForbidden, gin.H{"code": "target_unavailable"})
@@ -170,7 +178,7 @@ func StopModelDetectionDrawing(c *gin.Context) {
 	common.ApiSuccess(c, gin.H{"cancelled": cancelDrawing(id)})
 }
 
-func newDrawingRound(user *model.UserBase, target modelDetectionTarget, preset drawingPreset, started time.Time, binding *detectionRoundBinding) (model.ModelDetectionRound, detectionSnapshot) {
+func newDrawingRound(user *model.UserBase, target modelDetectionTarget, preset model.ModelDetectionDrawingPreset, started time.Time, binding *detectionRoundBinding) (model.ModelDetectionRound, detectionSnapshot) {
 	round := model.ModelDetectionRound{
 		ID: common.GetUUID(), OwnerID: user.Id, Kind: model.DetectionDrawing,
 		TargetGroup: target.group, TargetModel: target.model, CreatedAt: started.Unix(),
@@ -178,13 +186,13 @@ func newDrawingRound(user *model.UserBase, target modelDetectionTarget, preset d
 		Deadline:  started.Add(detectionRoundTimeout + 15*time.Second).Unix(),
 		Execution: model.DetectionRunning,
 	}
-	snapshot := detectionSnapshot{Version: 2, Binding: binding, Prompt: preset.Prompt, Review: preset.Checks}
+	snapshot := detectionSnapshot{Version: 2, Binding: binding, PresetTitle: preset.Title, Prompt: preset.Prompt, Review: slices.Clone(preset.Checks), CustomReview: preset.CustomReview}
 	initial, _ := common.Marshal(snapshot)
 	round.Snapshot = model.LongText(initial)
 	return round, snapshot
 }
 
-func executeDrawing(ctx, parent context.Context, user *model.UserBase, target modelDetectionTarget, preset drawingPreset, retry func() *model.UserBase) (string, bool, string) {
+func executeDrawing(ctx, parent context.Context, user *model.UserBase, target modelDetectionTarget, preset model.ModelDetectionDrawingPreset, retry func() *model.UserBase) (string, bool, string) {
 	round, snapshot := newDrawingRound(user, target, preset, time.Now(), nil)
 	if err := model.CreateModelDetectionRound(ctx, &round); err != nil {
 		return "", false, ""
@@ -192,7 +200,7 @@ func executeDrawing(ctx, parent context.Context, user *model.UserBase, target mo
 	return executeDrawingRun(ctx, parent, &round, snapshot, target, preset, user, nil, retry)
 }
 
-func executeDrawingRun(ctx, parent context.Context, round *model.ModelDetectionRound, snapshot detectionSnapshot, target modelDetectionTarget, preset drawingPreset, user *model.UserBase, token *model.Token, retry func() *model.UserBase) (string, bool, string) {
+func executeDrawingRun(ctx, parent context.Context, round *model.ModelDetectionRound, snapshot detectionSnapshot, target modelDetectionTarget, preset model.ModelDetectionDrawingPreset, user *model.UserBase, token *model.Token, retry func() *model.UserBase) (string, bool, string) {
 	started := time.Unix(round.CreatedAt, 0)
 	prompt := preset.Prompt
 	run := func(account *model.UserBase) modelDetectionSampleResult {

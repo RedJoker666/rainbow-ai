@@ -97,7 +97,7 @@ func TestModelDetectionDrawingFailureDiagnostics(t *testing.T) {
 		common.BatchUpdateEnabled, common.LogConsumeEnabled, constant.CountToken = previousBatch, previousLogs, previousCount
 		common.DataExportEnabled, common.SessionSecret = previousExport, previousSecret
 	})
-	require.NoError(t, model.DB.AutoMigrate(&model.Channel{}, &model.Ability{}, &model.UserSession{}, &model.ModelDetectionRound{}, &model.ModelDetectionArtwork{}))
+	require.NoError(t, model.DB.AutoMigrate(&model.Option{}, &model.Channel{}, &model.Ability{}, &model.UserSession{}, &model.ModelDetectionRound{}, &model.ModelDetectionArtwork{}))
 	require.NoError(t, model.LOG_DB.AutoMigrate(&model.Log{}))
 	require.NoError(t, model.DB.Model(user).Updates(map[string]any{"role": common.RoleCommonUser, "quota": 1000000, "setting": `{"billing_preference":"wallet_only"}`}).Error)
 	service.InitHttpClient()
@@ -230,7 +230,7 @@ func TestModelDetectionPinnedRelayAccounting(t *testing.T) {
 		constant.StreamingTimeout = previousStreamTimeout
 		require.NoError(t, config.UpdateConfigFromMap(perfSetting, previousPerf))
 	})
-	require.NoError(t, model.DB.AutoMigrate(&model.Channel{}, &model.Ability{}, &model.UserSession{}, &model.ModelDetectionRound{}, &model.ModelDetectionArtwork{}))
+	require.NoError(t, model.DB.AutoMigrate(&model.Option{}, &model.Channel{}, &model.Ability{}, &model.UserSession{}, &model.ModelDetectionRound{}, &model.ModelDetectionArtwork{}))
 	t.Cleanup(func() {
 		require.NoError(t, model.DB.Where("owner_id = ?", user.Id).Delete(&model.ModelDetectionRound{}).Error)
 	})
@@ -1372,6 +1372,312 @@ func TestModelDetectionLocalBankAnalysis(t *testing.T) {
 
 	_, err = detector.Analyze(nil, false)
 	assert.Error(t, err)
+}
+
+func TestModelDetectionDrawingPresetDatabase(t *testing.T) {
+	db, dialect := openTaskDialectDatabase(t, &model.Option{}, &model.User{}, &model.UserSession{}, &model.ModelDetectionRound{}, &model.Token{}, &model.Channel{}, &model.Ability{}, &model.Log{}, &model.SystemTask{})
+	// Audit writes intentionally use the physical log table name.
+	require.NoError(t, db.Table("audit_logs").AutoMigrate(&model.AuditLog{}))
+	t.Cleanup(func() { require.NoError(t, db.Migrator().DropTable("audit_logs")) })
+	oldDB, oldLogDB := model.DB, model.LOG_DB
+	oldDialect, oldLogDialect := common.MainDatabaseType(), common.LogDatabaseType()
+	oldRedis, oldCache, oldSecret := common.RedisEnabled, common.MemoryCacheEnabled, common.SessionSecret
+	oldMaster := common.IsMasterNode
+	t.Setenv("LOG_SQL_DSN", "")
+	model.DB = db
+	common.SetMainDatabaseType(dialect)
+	// Configure dialect-specific quoting (including the relay token key) using
+	// the real shared-log initialization, without migrating unrelated tables.
+	common.IsMasterNode = false
+	require.NoError(t, model.InitLogDB())
+	common.IsMasterNode = oldMaster
+	common.RedisEnabled, common.MemoryCacheEnabled, common.SessionSecret = false, false, "drawing-preset-database-test-secret"
+	common.OptionMapRWMutex.Lock()
+	oldOptions := common.OptionMap
+	common.OptionMap = make(map[string]string)
+	common.OptionMapRWMutex.Unlock()
+	t.Cleanup(func() {
+		model.DB = oldDB
+		common.SetMainDatabaseType(oldDialect)
+		common.IsMasterNode = false
+		require.NoError(t, model.InitLogDB())
+		common.IsMasterNode = oldMaster
+		model.LOG_DB = oldLogDB
+		common.SetLogDatabaseType(oldLogDialect)
+		common.RedisEnabled, common.MemoryCacheEnabled, common.SessionSecret = oldRedis, oldCache, oldSecret
+		common.OptionMapRWMutex.Lock()
+		common.OptionMap = oldOptions
+		common.OptionMapRWMutex.Unlock()
+	})
+	require.NoError(t, i18n.Init())
+	viewer := model.User{Username: "drawing-preset-viewer", AffCode: "prst", Role: common.RoleCommonUser, Status: common.UserStatusEnabled, Group: "default", Quota: 1000000, Setting: `{"billing_preference":"wallet_only"}`}
+	require.NoError(t, db.Create(&viewer).Error)
+	viewerSession, err := service.CreateLoginSession(viewer.Id, "password", "127.0.0.1", "drawing-presets")
+	require.NoError(t, err)
+	const publicPath = "/api/user/model-detection/drawing/presets"
+	const managePath = "/api/option/model-detection/drawing/presets"
+	const runPath = "/api/user/model-detection/drawing/run"
+	engine := gin.New()
+	engine.GET(publicPath, middleware.UserAuth(), ModelDetectionDrawingPresets)
+	engine.POST(runPath, middleware.UserAuth(), StartModelDetectionDrawing)
+	engine.GET("/history/:id", middleware.UserAuth(), GetModelDetectionHistoryDetail)
+	engine.GET(managePath, middleware.AdminAuth(), GetModelDetectionDrawingPresets)
+	engine.PUT(managePath, middleware.AdminAuth(), UpdateModelDetectionDrawingPresets)
+	engine.GET("/api/option/", middleware.RootAuth(), GetOptions)
+	engine.PUT("/api/option/", middleware.RootAuth(), UpdateOption)
+	request := func(method, path, body, access, sid, origin, contentType string) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(method, "https://gateway.example"+path, strings.NewReader(body))
+		if access != "" {
+			req.Header.Set("Authorization", "Bearer "+access)
+			req.Header.Set("X-Auth-Session", sid)
+		}
+		req.Header.Set("Content-Type", contentType)
+		if origin != "" {
+			req.Header.Set("Origin", origin)
+		}
+		res := httptest.NewRecorder()
+		engine.ServeHTTP(res, req)
+		return res
+	}
+	res := request(http.MethodGet, publicPath, "", viewerSession.AccessToken, viewerSession.Session.SID, "", "")
+	require.Equal(t, http.StatusOK, res.Code, res.Body.String())
+	var public struct {
+		Data []struct {
+			ID, Version, Title string
+		} `json:"data"`
+	}
+	require.NoError(t, common.Unmarshal(res.Body.Bytes(), &public))
+	require.Len(t, public.Data, 4)
+	assert.Equal(t, "flamingo-bike", public.Data[0].ID)
+	assert.Equal(t, "2", public.Data[0].Version)
+	assert.Equal(t, "Flamingos on a tandem bicycle", public.Data[0].Title)
+
+	admin := model.User{Username: "drawing-preset-admin", AffCode: "prad", Role: common.RoleAdminUser, Status: common.UserStatusEnabled}
+	require.NoError(t, db.Create(&admin).Error)
+	adminSession, err := service.CreateLoginSession(admin.Id, "password", "127.0.0.1", "drawing-presets")
+	require.NoError(t, err)
+	root := model.User{Username: "drawing-preset-root", AffCode: "prrt", Role: common.RoleRootUser, Status: common.UserStatusEnabled}
+	require.NoError(t, db.Create(&root).Error)
+	rootSession, err := service.CreateLoginSession(root.Id, "password", "127.0.0.1", "drawing-presets")
+	require.NoError(t, err)
+	managed := func(res *httptest.ResponseRecorder) []model.ModelDetectionDrawingPreset {
+		t.Helper()
+		require.Equal(t, http.StatusOK, res.Code, res.Body.String())
+		var envelope struct {
+			Success bool `json:"success"`
+			Data    struct {
+				Presets []model.ModelDetectionDrawingPreset `json:"presets"`
+			} `json:"data"`
+		}
+		require.NoError(t, common.Unmarshal(res.Body.Bytes(), &envelope))
+		require.True(t, envelope.Success, res.Body.String())
+		return envelope.Data.Presets
+	}
+	encode := func(value any) string {
+		t.Helper()
+		data, err := common.Marshal(value)
+		require.NoError(t, err)
+		return string(data)
+	}
+	editable := func(presets []model.ModelDetectionDrawingPreset) []drawingPresetInput {
+		inputs := make([]drawingPresetInput, 0, len(presets))
+		for _, preset := range presets {
+			inputs = append(inputs, drawingPresetInput{preset.ID, preset.Title, preset.Prompt, preset.Checks, common.GetPointer(preset.Enabled)})
+		}
+		return inputs
+	}
+	put := func(body string) *httptest.ResponseRecorder {
+		return request(http.MethodPut, managePath, body, adminSession.AccessToken, adminSession.Session.SID, "https://gateway.example", "application/json")
+	}
+	defaults := managed(request(http.MethodGet, managePath, "", adminSession.AccessToken, adminSession.Session.SID, "", ""))
+	require.Len(t, defaults, 4)
+	newPreset := drawingPresetInput{Title: " Ring ", Prompt: "Draw one animated ring", Checks: []string{" Ring rotates "}, Enabled: common.GetPointer(true)}
+	newBody := encode(gin.H{"presets": append(editable(defaults), newPreset)})
+	assert.Equal(t, http.StatusForbidden, request(http.MethodPut, managePath, newBody, viewerSession.AccessToken, viewerSession.Session.SID, "", "application/json").Code)
+	assert.Equal(t, http.StatusUnauthorized, request(http.MethodPut, managePath, newBody, "", "", "", "application/json").Code)
+	assert.Equal(t, http.StatusForbidden, request(http.MethodPut, managePath, newBody, adminSession.AccessToken, adminSession.Session.SID, "https://untrusted.example", "application/json").Code)
+	assert.Equal(t, http.StatusBadRequest, request(http.MethodPut, managePath, newBody, adminSession.AccessToken, adminSession.Session.SID, "", "text/plain").Code)
+	for _, invalidSession := range []map[string]any{
+		{"expires_at": time.Now().Add(-time.Minute).Unix()},
+		{"status": model.UserSessionStatusRevoked, "revoked_at": time.Now().Unix()},
+	} {
+		session, err := service.CreateLoginSession(admin.Id, "password", "127.0.0.1", "drawing-presets")
+		require.NoError(t, err)
+		require.NoError(t, db.Model(&model.UserSession{}).Where("sid = ?", session.Session.SID).Updates(invalidSession).Error)
+		assert.Equal(t, http.StatusUnauthorized, request(http.MethodPut, managePath, newBody, session.AccessToken, session.Session.SID, "", "application/json").Code)
+	}
+	assert.Equal(t, defaults, managed(request(http.MethodGet, managePath, "", adminSession.AccessToken, adminSession.Session.SID, "", "")))
+	created := managed(put(newBody))
+	require.Len(t, created, 5)
+	assert.Equal(t, defaults, created[:4])
+	ring := created[4]
+	assert.True(t, validDetectionID(ring.ID))
+	assert.NotEmpty(t, ring.Version)
+	assert.LessOrEqual(t, len(ring.Version), 24)
+	assert.Equal(t, "Ring", ring.Title)
+	assert.Equal(t, []string{"Ring rotates"}, ring.Checks)
+	assert.True(t, ring.CustomReview)
+	assert.Equal(t, created, managed(request(http.MethodGet, managePath, "", adminSession.AccessToken, adminSession.Session.SID, "", "")))
+	var audit model.AuditLog
+	require.NoError(t, db.Table("audit_logs").Where("action = ?", "model_detection.drawing_presets.update").Take(&audit).Error)
+	auditJSON := encode(audit)
+	assert.Contains(t, auditJSON, "preset_count")
+	assert.NotContains(t, auditJSON, ring.Prompt)
+	const optionPath = "/api/option/"
+	optionKey := model.ModelDetectionDrawingPresetsOption
+	assert.NotContains(t, request(http.MethodGet, optionPath, "", rootSession.AccessToken, rootSession.Session.SID, "", "").Body.String(), optionKey)
+	generalWrite := request(http.MethodPut, optionPath, encode(gin.H{"key": optionKey, "value": "null"}), rootSession.AccessToken, rootSession.Session.SID, "", "application/json")
+	assert.Contains(t, generalWrite.Body.String(), `"success":false`)
+	if dialect == common.DatabaseTypeMySQL {
+		// The default MySQL option collation considers this spelling equal to
+		// the protected option key, even though Go does not.
+		aliasWrite := request(http.MethodPut, optionPath, encode(gin.H{"key": "ModelDetectiónDrawingPresets", "value": "null"}), rootSession.AccessToken, rootSession.Session.SID, "", "application/json")
+		assert.Contains(t, aliasWrite.Body.String(), `"success":false`)
+	}
+
+	// Record the exact prompt admitted by the real drawing route, then edit the
+	// bank and read the original drawing by its existing history ID.
+	const drawingModel = "gpt-4o-drawing-preset-test"
+	previousPrice := ratio_setting.ModelPrice2JSONString()
+	require.NoError(t, ratio_setting.UpdateModelPriceByJSONString(`{"`+drawingModel+`":0.002}`))
+	t.Cleanup(func() { require.NoError(t, ratio_setting.UpdateModelPriceByJSONString(previousPrice)) })
+	oldBatch, oldExport, oldRateLimit, oldCount := common.BatchUpdateEnabled, common.DataExportEnabled, setting.ModelRequestRateLimitEnabled, constant.CountToken
+	common.BatchUpdateEnabled, common.DataExportEnabled, setting.ModelRequestRateLimitEnabled, constant.CountToken = false, false, false, false
+	t.Cleanup(func() {
+		common.BatchUpdateEnabled, common.DataExportEnabled, setting.ModelRequestRateLimitEnabled, constant.CountToken = oldBatch, oldExport, oldRateLimit, oldCount
+	})
+	var upstreamCalls atomic.Int32
+	upstreamPrompt := make(chan string, 1)
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		upstreamCalls.Add(1)
+		var input dto.GeneralOpenAIRequest
+		if common.DecodeJson(r.Body, &input) == nil && len(input.Messages) == 1 {
+			select {
+			case upstreamPrompt <- input.Messages[0].StringContent():
+			default:
+			}
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = fmt.Fprint(w, `{"choices":[{"finish_reason":"stop","message":{"role":"assistant","content":"<html></html>"}}],"usage":{"prompt_tokens":10,"completion_tokens":10,"total_tokens":20}}`)
+	}))
+	t.Cleanup(upstream.Close)
+	service.InitHttpClient()
+	mapping := `{"` + drawingModel + `":"gpt-4o"}`
+	channel := model.Channel{Name: "preset-bank", Type: constant.ChannelTypeOpenAI, Status: common.ChannelStatusEnabled, Group: "default", Models: drawingModel, Key: "test-key", BaseURL: &upstream.URL, ModelMapping: &mapping}
+	require.NoError(t, db.Create(&channel).Error)
+	require.NoError(t, db.Create(&model.Ability{Group: "default", Model: drawingModel, ChannelId: channel.Id, Enabled: true}).Error)
+	token := model.Token{UserId: viewer.Id, Name: "drawing-presets", Key: "drawing-preset-user-token", Status: common.TokenStatusEnabled, ExpiredTime: -1, UnlimitedQuota: true}
+	require.NoError(t, db.Create(&token).Error)
+	run := func(presetID string, extra bool) *httptest.ResponseRecorder {
+		value := gin.H{"token_id": token.Id, "model": drawingModel, "preset": presetID}
+		if extra {
+			value["prompt"] = "not the saved prompt"
+		}
+		return request(http.MethodPost, runPath, encode(value), viewerSession.AccessToken, viewerSession.Session.SID, "", "application/json")
+	}
+	queued := run(ring.ID, false)
+	require.Equal(t, http.StatusOK, queued.Code, queued.Body.String())
+	var admitted struct {
+		Data struct{ ID string } `json:"data"`
+	}
+	require.NoError(t, common.Unmarshal(queued.Body.Bytes(), &admitted))
+	require.True(t, validDetectionID(admitted.Data.ID))
+	select {
+	case got := <-upstreamPrompt:
+		assert.Equal(t, ring.Prompt, got)
+	case <-time.After(5 * time.Second):
+		t.Fatal("drawing did not reach the configured upstream")
+	}
+	require.Eventually(t, func() bool { _, active := activeDetectionRounds.Load(viewer.Id); return !active }, 5*time.Second, 10*time.Millisecond)
+	inputs := editable(created)
+	inputs[4].Title, inputs[4].Prompt, inputs[4].Checks = "Second ring", "Draw two rings", []string{"Two rings"}
+	edited := managed(put(encode(gin.H{"presets": inputs})))
+	assert.Equal(t, ring.ID, edited[4].ID)
+	assert.NotEqual(t, ring.Version, edited[4].Version)
+	history := request(http.MethodGet, "/history/"+admitted.Data.ID, "", viewerSession.AccessToken, viewerSession.Session.SID, "", "")
+	require.Equal(t, http.StatusOK, history.Code, history.Body.String())
+	var detail struct {
+		Data struct {
+			Round    model.ModelDetectionSummary `json:"round"`
+			Snapshot detectionSnapshot           `json:"snapshot"`
+		} `json:"data"`
+	}
+	require.NoError(t, common.Unmarshal(history.Body.Bytes(), &detail))
+	assert.Equal(t, model.DetectionCompleted, detail.Data.Round.Execution, history.Body.String())
+	assert.Equal(t, ring.Version, detail.Data.Round.PresetVersion)
+	assert.Equal(t, ring.Title, detail.Data.Snapshot.PresetTitle)
+	assert.Equal(t, ring.Prompt, detail.Data.Snapshot.Prompt)
+	assert.Equal(t, ring.Checks, detail.Data.Snapshot.Review)
+	assert.True(t, detail.Data.Snapshot.CustomReview)
+	inputs = editable(edited)
+	*inputs[4].Enabled = false
+	disabled := managed(put(encode(gin.H{"presets": inputs})))
+	assert.Equal(t, edited[4].Version, disabled[4].Version)
+	assert.NotContains(t, request(http.MethodGet, publicPath, "", viewerSession.AccessToken, viewerSession.Session.SID, "", "").Body.String(), ring.ID)
+	assert.Contains(t, run(ring.ID, false).Body.String(), `"code":"invalid_preset"`)
+	assert.Contains(t, run("missing", false).Body.String(), `"code":"invalid_preset"`)
+	assert.Contains(t, run(defaults[0].ID, true).Body.String(), `"code":"invalid_target"`)
+	assert.EqualValues(t, 1, upstreamCalls.Load())
+	assert.Equal(t, http.StatusOK, request(http.MethodGet, "/history/"+admitted.Data.ID, "", viewerSession.AccessToken, viewerSession.Session.SID, "", "").Code)
+
+	for _, tc := range []struct {
+		name string
+		edit func([]drawingPresetInput) any
+	}{
+		{"missing existing", func(rows []drawingPresetInput) any { return rows[:4] }},
+		{"duplicate id", func(rows []drawingPresetInput) any { return append(rows, rows[0]) }},
+		{"unknown id", func(rows []drawingPresetInput) any { rows[4].ID = "unknown"; return rows }},
+		{"long id", func(rows []drawingPresetInput) any { rows[4].ID = strings.Repeat("x", 49); return rows }},
+		{"empty title", func(rows []drawingPresetInput) any { rows[4].Title = " "; return rows }},
+		{"long title", func(rows []drawingPresetInput) any { rows[4].Title = strings.Repeat("题", 81); return rows }},
+		{"long prompt", func(rows []drawingPresetInput) any { rows[4].Prompt = strings.Repeat("x", 4001); return rows }},
+		{"long encoded prompt", func(rows []drawingPresetInput) any { rows[4].Prompt = strings.Repeat("\x01", 4000); return rows }},
+		{"too many presets", func(rows []drawingPresetInput) any {
+			for len(rows) < 33 {
+				rows = append(rows, newPreset)
+			}
+			return rows
+		}},
+		{"too many checks", func(rows []drawingPresetInput) any {
+			rows[4].Checks = strings.Fields(strings.Repeat("check ", 13))
+			return rows
+		}},
+		{"long check", func(rows []drawingPresetInput) any {
+			rows[4].Checks = []string{strings.Repeat("题", 121)}
+			return rows
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			res := put(encode(gin.H{"presets": tc.edit(editable(disabled))}))
+			assert.Equal(t, http.StatusBadRequest, res.Code, res.Body.String())
+		})
+	}
+	assert.Equal(t, http.StatusBadRequest, put(strings.Replace(newBody, `"enabled":true`, `"version":"overwrite","enabled":true`, 1)).Code)
+	assert.Equal(t, http.StatusBadRequest, put(strings.Replace(newBody, "animated", "\xff", 1)).Code)
+	assert.Equal(t, disabled, managed(request(http.MethodGet, managePath, "", adminSession.AccessToken, adminSession.Session.SID, "", "")))
+
+	inputs = editable(disabled)
+	for i := range inputs {
+		*inputs[i].Enabled = false
+	}
+	checks := make([]string, 12)
+	for i := range checks {
+		checks[i] = strings.Repeat("图", 120)
+	}
+	for len(inputs) < 32 {
+		inputs = append(inputs, drawingPresetInput{Title: "Maximum-sized prompt", Prompt: strings.Repeat("a", 4000), Checks: checks, Enabled: common.GetPointer(false)})
+	}
+	maximal := managed(put(encode(gin.H{"presets": inputs})))
+	require.Len(t, maximal, 32)
+	assert.Equal(t, maximal, managed(request(http.MethodGet, managePath, "", adminSession.AccessToken, adminSession.Session.SID, "", "")))
+	empty := request(http.MethodGet, publicPath, "", viewerSession.AccessToken, viewerSession.Session.SID, "", "")
+	assert.Equal(t, http.StatusOK, empty.Code)
+	assert.Contains(t, empty.Body.String(), `"data":[]`)
+	for _, corrupt := range []string{"", "null", `[{"id":"flamingo-bike","version":"2"}]`} {
+		require.NoError(t, model.UpdateOptionsBulk(map[string]string{optionKey: corrupt}))
+		assert.Equal(t, http.StatusServiceUnavailable, request(http.MethodGet, publicPath, "", viewerSession.AccessToken, viewerSession.Session.SID, "", "").Code)
+		assert.Equal(t, http.StatusServiceUnavailable, put(newBody).Code)
+	}
 }
 
 // Keep session-bound validation on the normal middleware entry point.

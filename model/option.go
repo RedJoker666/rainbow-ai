@@ -16,6 +16,7 @@ import (
 	"github.com/QuantumNous/new-api/setting/ratio_setting"
 	"github.com/QuantumNous/new-api/setting/system_setting"
 	"gorm.io/gorm"
+	"gorm.io/gorm/logger"
 )
 
 type Option struct {
@@ -289,6 +290,9 @@ func validateOptionValue(key string, value string) error {
 }
 
 func UpdateOption(key string, value string) error {
+	if strings.EqualFold(key, ModelDetectionDrawingPresetsOption) {
+		return common.NewMessage("Use the detection dashboard settings to change this option")
+	}
 	if IsRequestPolicyOption(key) {
 		return UpdateRequestPolicyOptions(map[string]string{key: value})
 	}
@@ -308,6 +312,11 @@ func UpdateOption(key string, value string) error {
 	}
 	// https://gorm.io/docs/update.html#Save-All-Fields
 	DB.FirstOrCreate(&option, Option{Key: key})
+	// Some databases match option keys using a case- or accent-insensitive
+	// collation. A generic update must not modify the dedicated preset record.
+	if option.Key == ModelDetectionDrawingPresetsOption {
+		return common.NewMessage("Use the detection dashboard settings to change this option")
+	}
 	option.Value = value
 	// Save is a combination function.
 	// If save value does not contain primary key, it will execute Create,
@@ -360,12 +369,17 @@ func UpdateOptionsBulk(values map[string]string) error {
 
 	err := DB.Transaction(func(tx *gorm.DB) error {
 		for k, v := range values {
+			optionDB := tx
+			if k == ModelDetectionDrawingPresetsOption {
+				// The prompt bank is audited by count only, even with SQL debug logging.
+				optionDB = tx.Session(&gorm.Session{Logger: logger.Discard})
+			}
 			option := Option{Key: k}
-			if err := tx.FirstOrCreate(&option, Option{Key: k}).Error; err != nil {
+			if err := optionDB.FirstOrCreate(&option, Option{Key: k}).Error; err != nil {
 				return err
 			}
 			option.Value = v
-			if err := tx.Save(&option).Error; err != nil {
+			if err := optionDB.Save(&option).Error; err != nil {
 				return err
 			}
 		}

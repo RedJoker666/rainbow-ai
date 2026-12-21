@@ -37,17 +37,19 @@ type detectionRoundBinding struct {
 }
 
 type detectionSnapshot struct {
-	Version int                      `json:"version"`
-	Binding *detectionRoundBinding   `json:"binding,omitempty"`
-	Options *detectionOptions        `json:"options,omitempty"`
-	Samples []detectionSampleSummary `json:"samples,omitempty"`
-	Report  *detectionReport         `json:"report,omitempty"`
-	Checks  []detectionArtworkCheck  `json:"checks,omitempty"`
-	Replies []string                 `json:"replies,omitempty"`
-	Elapsed int64                    `json:"elapsed_ms,omitempty"`
-	Prompt  string                   `json:"prompt,omitempty"`
-	Review  []string                 `json:"visual_review,omitempty"`
-	Reply   string                   `json:"reply,omitempty"`
+	Version      int                      `json:"version"`
+	Binding      *detectionRoundBinding   `json:"binding,omitempty"`
+	Options      *detectionOptions        `json:"options,omitempty"`
+	Samples      []detectionSampleSummary `json:"samples,omitempty"`
+	Report       *detectionReport         `json:"report,omitempty"`
+	Checks       []detectionArtworkCheck  `json:"checks,omitempty"`
+	Replies      []string                 `json:"replies,omitempty"`
+	Elapsed      int64                    `json:"elapsed_ms,omitempty"`
+	Prompt       string                   `json:"prompt,omitempty"`
+	Review       []string                 `json:"visual_review,omitempty"`
+	Reply        string                   `json:"reply,omitempty"`
+	PresetTitle  string                   `json:"preset_title,omitempty"`
+	CustomReview bool                     `json:"custom_review,omitempty"`
 }
 
 // Terminal writes survive a disconnect and retry only the database transaction.

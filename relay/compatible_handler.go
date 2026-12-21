@@ -170,7 +170,7 @@ func TextHelper(c *gin.Context, info *relaycommon.RelayInfo) (newAPIError *types
 
 		if detection {
 			var outbound dto.GeneralOpenAIRequest
-			if len(jsonData) > 16<<10 || common.Unmarshal(jsonData, &outbound) != nil ||
+			if len(jsonData) > constant.ModelDetectionRequestMaxBytes || common.Unmarshal(jsonData, &outbound) != nil ||
 				outbound.Model != common.GetContextKeyString(c, constant.ContextKeyModelDetectionTarget) ||
 				!ValidModelDetectionRequest(c, &outbound) || len(outbound.Messages) != 1 {
 				return modelDetectionRejected()

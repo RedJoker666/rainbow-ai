@@ -126,7 +126,7 @@ func TestAccessTokenRouteRulesCoverEveryDashboardRoute(t *testing.T) {
 	}
 	for key := range panel {
 		assert.Equal(t, 1, declared[key], "panel route %s must be declared exactly once", key)
-		if strings.Contains(key, " /api/user/model-detection/") || strings.HasSuffix(key, " /api/option/model-detection") {
+		if strings.Contains(key, " /api/user/model-detection/") || strings.HasSuffix(key, " /api/option/model-detection") || strings.Contains(key, " /api/option/model-detection/") {
 			rule, ok := middleware.AccessTokenRouteRule(key)
 			require.True(t, ok, key)
 			assert.Equal(t, "session", rule.Kind(), key)
