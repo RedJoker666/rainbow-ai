@@ -7,8 +7,10 @@ import (
 	"time"
 
 	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/logger"
 	"github.com/QuantumNous/new-api/middleware"
 	"github.com/QuantumNous/new-api/model"
+	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	"github.com/QuantumNous/new-api/service"
 	"github.com/gin-gonic/gin"
 )
@@ -196,7 +198,7 @@ func executeDrawingRun(ctx, parent context.Context, round *model.ModelDetectionR
 	run := func(account *model.UserBase) modelDetectionSampleResult {
 		sampleCtx, cancel := context.WithTimeout(ctx, drawingSampleTimeout)
 		defer cancel()
-		return runModelDetectionSample(sampleCtx, account, token, &target, prompt, detectionSampleOptions{})
+		return runModelDetectionSample(sampleCtx, account, token, &target, prompt, detectionSampleOptions{diagnostics: true})
 	}
 	result := run(user)
 	if result.failure == detectionUpstreamError && retry != nil && ctx.Err() == nil {
@@ -213,11 +215,20 @@ func executeDrawingRun(ctx, parent context.Context, round *model.ModelDetectionR
 		round.HasArtwork = true
 		snapshot.Reply = result.reply
 	}
-	if parent.Err() != nil {
+	diagnostics := result.diagnostics
+	if parentErr := parent.Err(); parentErr != nil {
 		round.Execution, round.Result, round.Failure = model.DetectionCancelled, "", "cancelled"
 		round.HasArtwork = false
 		snapshot.Reply = ""
 		raster = nil
+		diagnostics.Stage = relaycommon.ModelDetectionStageLocalCancel
+		if parentErr == context.DeadlineExceeded {
+			diagnostics.Stage = relaycommon.ModelDetectionStageLocalTimeout
+		}
+	}
+	if round.Failure != "" {
+		logger.LogWarn(ctx, common.LogText("drawing detection failed: round=%s request=%s stage=%s upstream_status=%d code=%s",
+			round.ID, diagnostics.RequestID, diagnostics.Stage, diagnostics.UpstreamStatus, round.Failure))
 	}
 	snapshot.Elapsed = time.Since(started).Milliseconds()
 	if !finishDetectionRound(*round, snapshot, raster) {

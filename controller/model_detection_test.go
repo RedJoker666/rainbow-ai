@@ -7,6 +7,8 @@ import (
 	"image/gif"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"regexp"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -77,6 +79,130 @@ func TestDetectionTokenGroupsFollowRelayAuthorizationAndAutoOrder(t *testing.T) 
 			groups, ok := detectionTokenGroups(ctx, "default", &test.token)
 			assert.Equal(t, test.ok, ok)
 			assert.Equal(t, test.want, groups)
+		})
+	}
+}
+
+func TestModelDetectionDrawingFailureDiagnostics(t *testing.T) {
+	user, token := setupResponsesWSRequestTest(t)
+	require.NoError(t, i18n.Init())
+	previousPrice := ratio_setting.ModelPrice2JSONString()
+	require.NoError(t, ratio_setting.UpdateModelPriceByJSONString(`{"gpt-4o-detection":0.002}`))
+	t.Cleanup(func() { require.NoError(t, ratio_setting.UpdateModelPriceByJSONString(previousPrice)) })
+	previousBatch, previousLogs, previousCount := common.BatchUpdateEnabled, common.LogConsumeEnabled, constant.CountToken
+	previousExport, previousSecret := common.DataExportEnabled, common.SessionSecret
+	common.BatchUpdateEnabled, common.LogConsumeEnabled, constant.CountToken = false, true, false
+	common.DataExportEnabled, common.SessionSecret = false, "drawing-diagnostics-test-session-secret"
+	t.Cleanup(func() {
+		common.BatchUpdateEnabled, common.LogConsumeEnabled, constant.CountToken = previousBatch, previousLogs, previousCount
+		common.DataExportEnabled, common.SessionSecret = previousExport, previousSecret
+	})
+	require.NoError(t, model.DB.AutoMigrate(&model.Channel{}, &model.Ability{}, &model.UserSession{}, &model.ModelDetectionRound{}, &model.ModelDetectionArtwork{}))
+	require.NoError(t, model.LOG_DB.AutoMigrate(&model.Log{}))
+	require.NoError(t, model.DB.Model(user).Updates(map[string]any{"role": common.RoleCommonUser, "quota": 1000000, "setting": `{"billing_preference":"wallet_only"}`}).Error)
+	service.InitHttpClient()
+
+	output, err := os.CreateTemp(t.TempDir(), "drawing-diagnostics-*.log")
+	require.NoError(t, err)
+	common.LogWriterMu.Lock()
+	previousWriter := gin.DefaultErrorWriter
+	gin.DefaultErrorWriter = output
+	common.LogWriterMu.Unlock()
+	t.Cleanup(func() {
+		common.LogWriterMu.Lock()
+		gin.DefaultErrorWriter = previousWriter
+		common.LogWriterMu.Unlock()
+		require.NoError(t, output.Close())
+	})
+
+	const privateBody = `PRIVATE_DRAWING_UPSTREAM_DETAIL`
+	var respond atomic.Pointer[http.HandlerFunc]
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		(*respond.Load())(w, r)
+	}))
+	t.Cleanup(upstream.Close)
+	mapping := `{"gpt-4o-detection":"gpt-4o"}`
+	statusMapping := `{"504":"429"}`
+	channel := model.Channel{Name: "drawing-diagnostics-test", Type: constant.ChannelTypeOpenAI, Status: common.ChannelStatusEnabled, Group: "default", Models: "gpt-4o-detection", Key: "drawing-private-channel-key", BaseURL: &upstream.URL, ModelMapping: &mapping, StatusCodeMapping: &statusMapping}
+	require.NoError(t, model.DB.Create(&channel).Error)
+	require.NoError(t, model.DB.Create(&model.Ability{Group: "default", Model: "gpt-4o-detection", ChannelId: channel.Id, Enabled: true}).Error)
+	session, err := service.CreateLoginSession(user.Id, "password", "127.0.0.1", "drawing-diagnostics-test")
+	require.NoError(t, err)
+	t.Cleanup(func() {
+		require.NoError(t, model.LOG_DB.Where("user_id = ?", user.Id).Delete(&model.Log{}).Error)
+		require.NoError(t, model.DB.Where("owner_id = ?", user.Id).Delete(&model.ModelDetectionRound{}).Error)
+		require.NoError(t, model.DB.Where("user_id = ?", user.Id).Delete(&model.UserSession{}).Error)
+		require.NoError(t, model.DB.Where("channel_id = ?", channel.Id).Delete(&model.Ability{}).Error)
+		require.NoError(t, model.DB.Delete(&channel).Error)
+	})
+
+	engine := gin.New()
+	engine.POST("/drawing/run", middleware.UserAuth(), StartModelDetectionDrawing)
+	engine.GET("/history/:id", middleware.UserAuth(), GetModelDetectionHistoryDetail)
+	request := func(method, path, body string) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(method, path, strings.NewReader(body))
+		req.Header.Set("Authorization", "Bearer "+session.AccessToken)
+		req.Header.Set("X-Auth-Session", session.Session.SID)
+		req.Header.Set("Content-Type", "application/json")
+		response := httptest.NewRecorder()
+		engine.ServeHTTP(response, req)
+		return response
+	}
+	drawingRequest := fmt.Sprintf(`{"token_id":%d,"model":"gpt-4o-detection","preset":"flamingo-bike"}`, token.Id)
+	for _, tc := range []struct {
+		name, stage, failure string
+		status               int
+		respond              http.HandlerFunc
+	}{
+		{"upstream status before remapping", "upstream_status", "upstream_failed", http.StatusGatewayTimeout, func(w http.ResponseWriter, _ *http.Request) {
+			w.WriteHeader(http.StatusGatewayTimeout)
+			_, _ = fmt.Fprint(w, `{"error":{"message":"`+privateBody+`","type":"server_error"}}`)
+		}},
+		{"response read failure", "response_read", "upstream_failed", http.StatusOK, func(w http.ResponseWriter, _ *http.Request) {
+			w.Header().Set("Content-Length", "1000")
+			w.WriteHeader(http.StatusOK)
+			_, _ = fmt.Fprint(w, privateBody)
+		}},
+		{"output budget exhausted", "reply_validation", "budget_truncated", http.StatusOK, func(w http.ResponseWriter, _ *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = fmt.Fprint(w, `{"choices":[{"finish_reason":"length","message":{"role":"assistant","content":"`+privateBody+`"}}],"usage":{"prompt_tokens":100,"completion_tokens":100,"total_tokens":200}}`)
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			respond.Store(&tc.respond)
+			queued := request(http.MethodPost, "/drawing/run", drawingRequest)
+			require.Equal(t, http.StatusOK, queued.Code, queued.Body.String())
+			var envelope struct {
+				Data struct{ ID string } `json:"data"`
+			}
+			require.NoError(t, common.Unmarshal(queued.Body.Bytes(), &envelope))
+			id := envelope.Data.ID
+			require.True(t, validDetectionID(id), id)
+			var detail *httptest.ResponseRecorder
+			require.Eventually(t, func() bool {
+				if _, active := activeDetectionRounds.Load(user.Id); active {
+					return false
+				}
+				detail = request(http.MethodGet, "/history/"+id, "")
+				return detail.Code == http.StatusOK && !strings.Contains(detail.Body.String(), `"execution":"running"`)
+			}, 5*time.Second, 10*time.Millisecond)
+			assert.Contains(t, detail.Body.String(), `"execution":"failed"`)
+			assert.Contains(t, detail.Body.String(), `"failure":"`+tc.failure+`"`)
+			assert.Contains(t, detail.Body.String(), `"has_artwork":false`)
+			logs, err := os.ReadFile(output.Name())
+			require.NoError(t, err)
+			prefix := "drawing detection failed: round=" + id + " "
+			assert.Equal(t, 1, strings.Count(string(logs), prefix))
+			pattern := regexp.MustCompile(fmt.Sprintf(`%srequest=(\w+) stage=%s upstream_status=%d code=%s`, prefix, tc.stage, tc.status, tc.failure))
+			match := pattern.FindSubmatch(logs)
+			require.Len(t, match, 2, string(logs))
+			for _, private := range []string{privateBody, channel.Key, upstream.URL, string(match[1]), "upstream_status"} {
+				assert.NotContains(t, queued.Body.String(), private)
+				assert.NotContains(t, detail.Body.String(), private)
+			}
+			assert.NotContains(t, string(logs), privateBody)
+			assert.NotContains(t, string(logs), channel.Key)
+			assert.NotContains(t, string(logs), upstream.URL)
 		})
 	}
 }

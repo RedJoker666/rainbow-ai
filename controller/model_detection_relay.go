@@ -57,14 +57,16 @@ type modelDetectionTarget struct {
 }
 
 type modelDetectionSampleResult struct {
-	reply   string
-	failure string
+	reply       string
+	failure     string
+	diagnostics *relaycommon.ModelDetectionDiagnostics
 }
 
 type modelDetectionSampleKey struct{}
 
 type detectionSampleOptions struct {
 	stream, relaxed bool
+	diagnostics     bool
 	expected        int
 	update          func(string, int)
 }
@@ -97,7 +99,12 @@ var modelDetectionSampleEngine = sync.OnceValue(func() *gin.Engine {
 			c.Set("id", call.user.Id)
 			c.Set("token_name", "model-detection")
 		}
-		c.Set(common.RequestIdKey, common.NewRequestId())
+		requestID := common.NewRequestId()
+		c.Set(common.RequestIdKey, requestID)
+		if diagnostics := call.writer.diagnostics; diagnostics != nil {
+			diagnostics.RequestID = requestID
+			common.SetContextKey(c, constant.ContextKeyModelDetectionDiagnostics, diagnostics)
+		}
 		common.SetContextKey(c, constant.ContextKeyRequestStartTime, time.Now())
 		if call.token == nil {
 			common.SetContextKey(c, constant.ContextKeyTokenGroup, call.target.group)
@@ -128,6 +135,7 @@ type modelDetectionResponseWriter struct {
 	terminal, invalid, enough bool
 	budgetCut                 bool
 	outcome                   relaycommon.StreamOutcome
+	diagnostics               *relaycommon.ModelDetectionDiagnostics
 }
 
 func (w *modelDetectionResponseWriter) Write(data []byte) (int, error) {
@@ -234,6 +242,10 @@ func (w *modelDetectionResponseWriter) Flush() { w.WriteHeader(http.StatusOK) }
 
 func runModelDetectionSample(ctx context.Context, user *model.UserBase, token *model.Token, target *modelDetectionTarget, prompt string, options detectionSampleOptions) modelDetectionSampleResult {
 	writer := &modelDetectionResponseWriter{responsesWSResponseWriter: responsesWSResponseWriter{header: make(http.Header)}, options: options}
+	if options.diagnostics {
+		writer.diagnostics = &relaycommon.ModelDetectionDiagnostics{Stage: relaycommon.ModelDetectionStageUnknown}
+	}
+	result := modelDetectionSampleResult{diagnostics: writer.diagnostics}
 	call := &modelDetectionSampleCall{writer: writer, user: user, token: token, target: target, prompt: prompt, stream: options.stream}
 	requestBody := dto.GeneralOpenAIRequest{
 		Model:     target.model,
@@ -246,22 +258,28 @@ func runModelDetectionSample(ctx context.Context, user *model.UserBase, token *m
 	}
 	body, err := common.Marshal(requestBody)
 	if err != nil {
-		return modelDetectionSampleResult{failure: detectionRejected}
+		result.failure = detectionRejected
+		return result
 	}
 	request, err := http.NewRequestWithContext(context.WithValue(ctx, modelDetectionSampleKey{}, call), http.MethodPost, "/v1/chat/completions", bytes.NewReader(body))
 	if err != nil {
-		return modelDetectionSampleResult{failure: detectionRejected}
+		result.failure = detectionRejected
+		return result
 	}
 	request.Header.Set("Content-Type", "application/json")
 	modelDetectionSampleEngine().ServeHTTP(writer, request)
-	result := modelDetectionSampleResult{reply: writer.reply.String()}
+	result.reply = writer.reply.String()
+	ctxErr := ctx.Err()
+	var stage relaycommon.ModelDetectionStage
 	switch {
-	case errors.Is(ctx.Err(), context.DeadlineExceeded):
+	case errors.Is(ctxErr, context.DeadlineExceeded):
+		stage = relaycommon.ModelDetectionStageLocalTimeout
 		result.failure = detectionTimeout
 		if result.reply != "" {
 			result.failure = detectionBudgetCut
 		}
-	case ctx.Err() != nil:
+	case ctxErr != nil:
+		stage = relaycommon.ModelDetectionStageLocalCancel
 		result.failure = detectionStopped
 	case writer.status == http.StatusTooManyRequests:
 		result.failure = detectionRateLimited
@@ -288,7 +306,7 @@ func runModelDetectionSample(ctx context.Context, user *model.UserBase, token *m
 			result.reply = completeModelDetectionReply(writer.body.Bytes())
 			if result.reply == "" || len(result.reply) > detectionTextLimit {
 				var response dto.OpenAITextResponse
-				result = modelDetectionSampleResult{failure: detectionIncomplete}
+				result.reply, result.failure = "", detectionIncomplete
 				if common.Unmarshal(writer.body.Bytes(), &response) == nil && len(response.Choices) == 1 && response.Choices[0].FinishReason == "length" {
 					result.failure = detectionBudgetCut
 				}
@@ -297,6 +315,12 @@ func runModelDetectionSample(ctx context.Context, user *model.UserBase, token *m
 		if result.failure == "" && options.relaxed && !writer.enough {
 			result.reply, _ = capDetectionReply(result.reply, options.expected, true)
 		}
+		if result.failure != "" {
+			stage = relaycommon.ModelDetectionStageReplyValidation
+		}
+	}
+	if result.diagnostics != nil && stage != "" {
+		result.diagnostics.Stage = stage
 	}
 	return result
 }

@@ -193,9 +193,13 @@ func TextHelper(c *gin.Context, info *relaycommon.RelayInfo) (newAPIError *types
 		requestBody = body
 	}
 
+	diagnostics, _ := common.GetContextKeyType[*relaycommon.ModelDetectionDiagnostics](c, constant.ContextKeyModelDetectionDiagnostics)
 	var httpResp *http.Response
 	resp, err := adaptor.DoRequest(c, info, requestBody)
 	if err != nil {
+		if diagnostics != nil {
+			diagnostics.Stage = relaycommon.ModelDetectionStageRequestTransport
+		}
 		return types.NewOpenAIError(err, types.ErrorCodeDoRequestFailed, http.StatusInternalServerError)
 	}
 
@@ -203,14 +207,23 @@ func TextHelper(c *gin.Context, info *relaycommon.RelayInfo) (newAPIError *types
 
 	if resp != nil {
 		httpResp = resp.(*http.Response)
+		if diagnostics != nil {
+			diagnostics.UpstreamStatus = httpResp.StatusCode
+		}
 		stream := strings.HasPrefix(httpResp.Header.Get("Content-Type"), "text/event-stream")
 		if httpResp.StatusCode != http.StatusOK {
+			if diagnostics != nil {
+				diagnostics.Stage = relaycommon.ModelDetectionStageUpstreamStatus
+			}
 			newApiErr := service.RelayErrorHandler(c.Request.Context(), httpResp, false, detection)
 			// reset status code 重置状态码
 			service.ResetStatusCode(newApiErr, statusCodeMappingStr)
 			return newApiErr
 		}
 		if detection && stream != common.GetContextKeyBool(c, constant.ContextKeyModelDetectionStream) {
+			if diagnostics != nil {
+				diagnostics.Stage = relaycommon.ModelDetectionStageReplyValidation
+			}
 			service.CloseResponseBodyGracefully(httpResp)
 			return types.NewErrorWithStatusCode(fmt.Errorf("unexpected detection response format"), types.ErrorCodeBadResponseBody, http.StatusBadGateway)
 		}
@@ -219,6 +232,14 @@ func TextHelper(c *gin.Context, info *relaycommon.RelayInfo) (newAPIError *types
 
 	usage, newApiErr := adaptor.DoResponse(c, httpResp, info)
 	if newApiErr != nil {
+		if diagnostics != nil {
+			switch newApiErr.GetErrorCode() {
+			case types.ErrorCodeReadResponseBodyFailed:
+				diagnostics.Stage = relaycommon.ModelDetectionStageResponseRead
+			case types.ErrorCodeBadResponseBody:
+				diagnostics.Stage = relaycommon.ModelDetectionStageReplyValidation
+			}
+		}
 		// reset status code 重置状态码
 		service.ResetStatusCode(newApiErr, statusCodeMappingStr)
 		return newApiErr
