@@ -1,0 +1,891 @@
+{
+  "label": "baseline",
+  "recorded_at": "2026-12-23T11:22:47.543510+00:00",
+  "environment": {
+    "browser": "Playwright bundled Chromium 156.0.8078.4",
+    "headless": true,
+    "viewport": {
+      "width": 1440,
+      "height": 1000
+    },
+    "device_scale_factor": 1,
+    "locale": "en-US",
+    "timezone": "UTC",
+    "reduced_motion": "no-preference",
+    "service_workers": "blocked",
+    "server": "isolated Python fixture serving web/dist at 127.0.0.1",
+    "compression": "gzip for successful API responses of at least 1024 bytes",
+    "http_cache": "current implementation; independent fresh context per trial"
+  },
+  "fixture": {
+    "items": 7,
+    "default_index": 3,
+    "formats": [
+      "html",
+      "png",
+      "html",
+      "html",
+      "html",
+      "gif",
+      "html"
+    ],
+    "cover_dimensions": [
+      360,
+      225
+    ],
+    "cover_png_bytes": [
+      238339,
+      239797,
+      238300,
+      239402,
+      239736,
+      239721,
+      239281
+    ],
+    "list_delay_ms": 350,
+    "cover_delay_ms": 600,
+    "html_content_delay_ms": 900,
+    "central_preview_draw_delay_ms": 505,
+    "preview_observation": "first composited center pixel matching the fixture green (#00c853)"
+  },
+  "trials": {
+    "first_entry": [
+      {
+        "title_visible_ms": 906.0,
+        "central_cover_visible_ms": 1705.2,
+        "preview_iframe_mounted_ms": 1712.1,
+        "preview_pixel_visible_ms": 2113.3,
+        "preview_box": {
+          "x": 557.1,
+          "y": 230,
+          "width": 524.4,
+          "height": 295
+        },
+        "featured_request_count": 9,
+        "featured_payload_bytes": 1676132,
+        "featured_wire_bytes": 1675954,
+        "events": [
+          {
+            "method": "GET",
+            "path": "/api/user/model-detection/featured",
+            "started_ms": 180.4,
+            "ended_ms": 539.8,
+            "delay_ms": 350,
+            "payload_bytes": 1040,
+            "wire_bytes": 211,
+            "status": 200,
+            "cache_control": "private, no-store",
+            "etag": ""
+          },
+          {
+            "method": "GET",
+            "path": "/api/user/model-detection/featured/00000000000000000000000000000001/cover",
+            "started_ms": 579.7,
+            "ended_ms": 1192.5,
+            "delay_ms": 600,
+            "payload_bytes": 238339,
+            "wire_bytes": 238432,
+            "status": 200,
+            "cache_control": "private, no-store",
+            "etag": ""
+          },
+          {
+            "method": "GET",
+            "path": "/api/user/model-detection/featured/00000000000000000000000000000002/cover",
+            "started_ms": 579.9,
+            "ended_ms": 1193.6,
+            "delay_ms": 600,
+            "payload_bytes": 239797,
+            "wire_bytes": 239890,
+            "status": 200,
+            "cache_control": "private, no-store",
+            "etag": ""
+          },
+          {
+            "method": "GET",
+            "path": "/api/user/model-detection/featured/00000000000000000000000000000003/cover",
+            "started_ms": 579.9,
+            "ended_ms": 1193.8,
+            "delay_ms": 600,
+            "payload_bytes": 238300,
+            "wire_bytes": 238393,
+            "status": 200,
+            "cache_control": "private, no-store",
+            "etag": ""
+          },
+          {
+            "method": "GET",
+            "path": "/api/user/model-detection/featured/00000000000000000000000000000004/cover",
+            "started_ms": 580.1,
+            "ended_ms": 1192.4,
+            "delay_ms": 600,
+            "payload_bytes": 239402,
+            "wire_bytes": 239495,
+            "status": 200,
+            "cache_control": "private, no-store",
+            "etag": ""
+          },
+          {
+            "method": "GET",
+            "path": "/api/user/model-detection/featured/00000000000000000000000000000004/content",
+            "started_ms": 580.2,
+            "ended_ms": 1487.6,
+            "delay_ms": 900,
+            "payload_bytes": 516,
+            "wire_bytes": 516,
+            "status": 200,
+            "cache_control": "private, no-store",
+            "etag": ""
+          },
+          {
+            "method": "GET",
+            "path": "/api/user/model-detection/featured/00000000000000000000000000000005/cover",
+            "started_ms": 580.5,
+            "ended_ms": 1189.9,
+            "delay_ms": 600,
+            "payload_bytes": 239736,
+            "wire_bytes": 239829,
+            "status": 200,
+            "cache_control": "private, no-store",
+            "etag": ""
+          },
+          {
+            "method": "GET",
+            "path": "/api/user/model-detection/featured/00000000000000000000000000000006/cover",
+            "started_ms": 1190.9,
+            "ended_ms": 1796.8,
+            "delay_ms": 600,
+            "payload_bytes": 239721,
+            "wire_bytes": 239814,
+            "status": 200,
+            "cache_control": "private, no-store",
+            "etag": ""
+          },
+          {
+            "method": "GET",
+            "path": "/api/user/model-detection/featured/00000000000000000000000000000007/cover",
+            "started_ms": 1193.0,
+            "ended_ms": 1797.0,
+            "delay_ms": 600,
+            "payload_bytes": 239281,
+            "wire_bytes": 239374,
+            "status": 200,
+            "cache_control": "private, no-store",
+            "etag": ""
+          }
+        ]
+      },
+      {
+        "title_visible_ms": 890.5,
+        "central_cover_visible_ms": 1681.9,
+        "preview_iframe_mounted_ms": 1685.1,
+        "preview_pixel_visible_ms": 2091.3,
+        "preview_box": {
+          "x": 557.1,
+          "y": 230,
+          "width": 524.4,
+          "height": 295
+        },
+        "featured_request_count": 9,
+        "featured_payload_bytes": 1676132,
+        "featured_wire_bytes": 1675954,
+        "events": [
+          {
+            "method": "GET",
+            "path": "/api/user/model-detection/featured",
+            "started_ms": 167.9,
+            "ended_ms": 525.8,
+            "delay_ms": 350,
+            "payload_bytes": 1040,
+            "wire_bytes": 211,
+            "status": 200,
+            "cache_control": "private, no-store",
+            "etag": ""
+          },
+          {
+            "method": "GET",
+            "path": "/api/user/model-detection/featured/00000000000000000000000000000001/cover",
+            "started_ms": 559.7,
+            "ended_ms": 1169.0,
+            "delay_ms": 600,
+            "payload_bytes": 238339,
+            "wire_bytes": 238432,
+            "status": 200,
+            "cache_control": "private, no-store",
+            "etag": ""
+          },
+          {
+            "method": "GET",
+            "path": "/api/user/model-detection/featured/00000000000000000000000000000003/cover",
+            "started_ms": 560.1,
+            "ended_ms": 1163.5,
+            "delay_ms": 600,
+            "payload_bytes": 238300,
+            "wire_bytes": 238393,
+            "status": 200,
+            "cache_control": "private, no-store",
+            "etag": ""
+          },
+          {
+            "method": "GET",
+            "path": "/api/user/model-detection/featured/00000000000000000000000000000002/cover",
+            "started_ms": 560.2,
+            "ended_ms": 1169.0,
+            "delay_ms": 600,
+            "payload_bytes": 239797,
+            "wire_bytes": 239890,
+            "status": 200,
+            "cache_control": "private, no-store",
+            "etag": ""
+          },
+          {
+            "method": "GET",
+            "path": "/api/user/model-detection/featured/00000000000000000000000000000004/cover",
+            "started_ms": 560.3,
+            "ended_ms": 1174.9,
+            "delay_ms": 600,
+            "payload_bytes": 239402,
+            "wire_bytes": 239495,
+            "status": 200,
+            "cache_control": "private, no-store",
+            "etag": ""
+          },
+          {
+            "method": "GET",
+            "path": "/api/user/model-detection/featured/00000000000000000000000000000004/content",
+            "started_ms": 560.6,
+            "ended_ms": 1470.2,
+            "delay_ms": 900,
+            "payload_bytes": 516,
+            "wire_bytes": 516,
+            "status": 200,
+            "cache_control": "private, no-store",
+            "etag": ""
+          },
+          {
+            "method": "GET",
+            "path": "/api/user/model-detection/featured/00000000000000000000000000000005/cover",
+            "started_ms": 560.7,
+            "ended_ms": 1173.0,
+            "delay_ms": 600,
+            "payload_bytes": 239736,
+            "wire_bytes": 239829,
+            "status": 200,
+            "cache_control": "private, no-store",
+            "etag": ""
+          },
+          {
+            "method": "GET",
+            "path": "/api/user/model-detection/featured/00000000000000000000000000000006/cover",
+            "started_ms": 1164.5,
+            "ended_ms": 1774.3,
+            "delay_ms": 600,
+            "payload_bytes": 239721,
+            "wire_bytes": 239814,
+            "status": 200,
+            "cache_control": "private, no-store",
+            "etag": ""
+          },
+          {
+            "method": "GET",
+            "path": "/api/user/model-detection/featured/00000000000000000000000000000007/cover",
+            "started_ms": 1169.8,
+            "ended_ms": 1774.5,
+            "delay_ms": 600,
+            "payload_bytes": 239281,
+            "wire_bytes": 239374,
+            "status": 200,
+            "cache_control": "private, no-store",
+            "etag": ""
+          }
+        ]
+      },
+      {
+        "title_visible_ms": 894.0,
+        "central_cover_visible_ms": 1181.3,
+        "preview_iframe_mounted_ms": 1967.3,
+        "preview_pixel_visible_ms": 2043.2,
+        "preview_box": {
+          "x": 557.1,
+          "y": 230,
+          "width": 524.4,
+          "height": 295
+        },
+        "featured_request_count": 9,
+        "featured_payload_bytes": 1676132,
+        "featured_wire_bytes": 1675954,
+        "events": [
+          {
+            "method": "GET",
+            "path": "/api/user/model-detection/featured",
+            "started_ms": 173.1,
+            "ended_ms": 524.3,
+            "delay_ms": 350,
+            "payload_bytes": 1040,
+            "wire_bytes": 211,
+            "status": 200,
+            "cache_control": "private, no-store",
+            "etag": ""
+          },
+          {
+            "method": "GET",
+            "path": "/api/user/model-detection/featured/00000000000000000000000000000001/cover",
+            "started_ms": 558.6,
+            "ended_ms": 1168.5,
+            "delay_ms": 600,
+            "payload_bytes": 238339,
+            "wire_bytes": 238432,
+            "status": 200,
+            "cache_control": "private, no-store",
+            "etag": ""
+          },
+          {
+            "method": "GET",
+            "path": "/api/user/model-detection/featured/00000000000000000000000000000003/cover",
+            "started_ms": 558.9,
+            "ended_ms": 1169.6,
+            "delay_ms": 600,
+            "payload_bytes": 238300,
+            "wire_bytes": 238393,
+            "status": 200,
+            "cache_control": "private, no-store",
+            "etag": ""
+          },
+          {
+            "method": "GET",
+            "path": "/api/user/model-detection/featured/00000000000000000000000000000002/cover",
+            "started_ms": 559.1,
+            "ended_ms": 1170.5,
+            "delay_ms": 600,
+            "payload_bytes": 239797,
+            "wire_bytes": 239890,
+            "status": 200,
+            "cache_control": "private, no-store",
+            "etag": ""
+          },
+          {
+            "method": "GET",
+            "path": "/api/user/model-detection/featured/00000000000000000000000000000004/cover",
+            "started_ms": 559.2,
+            "ended_ms": 1170.2,
+            "delay_ms": 600,
+            "payload_bytes": 239402,
+            "wire_bytes": 239495,
+            "status": 200,
+            "cache_control": "private, no-store",
+            "etag": ""
+          },
+          {
+            "method": "GET",
+            "path": "/api/user/model-detection/featured/00000000000000000000000000000004/content",
+            "started_ms": 559.3,
+            "ended_ms": 1463.8,
+            "delay_ms": 900,
+            "payload_bytes": 516,
+            "wire_bytes": 516,
+            "status": 200,
+            "cache_control": "private, no-store",
+            "etag": ""
+          },
+          {
+            "method": "GET",
+            "path": "/api/user/model-detection/featured/00000000000000000000000000000005/cover",
+            "started_ms": 559.5,
+            "ended_ms": 1164.4,
+            "delay_ms": 600,
+            "payload_bytes": 239736,
+            "wire_bytes": 239829,
+            "status": 200,
+            "cache_control": "private, no-store",
+            "etag": ""
+          },
+          {
+            "method": "GET",
+            "path": "/api/user/model-detection/featured/00000000000000000000000000000006/cover",
+            "started_ms": 1165.4,
+            "ended_ms": 1772.1,
+            "delay_ms": 600,
+            "payload_bytes": 239721,
+            "wire_bytes": 239814,
+            "status": 200,
+            "cache_control": "private, no-store",
+            "etag": ""
+          },
+          {
+            "method": "GET",
+            "path": "/api/user/model-detection/featured/00000000000000000000000000000007/cover",
+            "started_ms": 1169.2,
+            "ended_ms": 1782.3,
+            "delay_ms": 600,
+            "payload_bytes": 239281,
+            "wire_bytes": 239374,
+            "status": 200,
+            "cache_control": "private, no-store",
+            "etag": ""
+          }
+        ]
+      }
+    ],
+    "ordinary_refresh": [
+      {
+        "title_visible_ms": 847.4,
+        "central_cover_visible_ms": 1135.6,
+        "preview_iframe_mounted_ms": 1419.7,
+        "preview_pixel_visible_ms": 1961.1,
+        "preview_box": {
+          "x": 557.1,
+          "y": 230,
+          "width": 524.4,
+          "height": 295
+        },
+        "featured_request_count": 9,
+        "featured_payload_bytes": 1676132,
+        "featured_wire_bytes": 1675954,
+        "events": [
+          {
+            "method": "GET",
+            "path": "/api/user/model-detection/featured",
+            "started_ms": 75.6,
+            "ended_ms": 435.8,
+            "delay_ms": 350,
+            "payload_bytes": 1040,
+            "wire_bytes": 211,
+            "status": 200,
+            "cache_control": "private, no-store",
+            "etag": ""
+          },
+          {
+            "method": "GET",
+            "path": "/api/user/model-detection/featured/00000000000000000000000000000001/cover",
+            "started_ms": 461.9,
+            "ended_ms": 1071.3,
+            "delay_ms": 600,
+            "payload_bytes": 238339,
+            "wire_bytes": 238432,
+            "status": 200,
+            "cache_control": "private, no-store",
+            "etag": ""
+          },
+          {
+            "method": "GET",
+            "path": "/api/user/model-detection/featured/00000000000000000000000000000002/cover",
+            "started_ms": 462.1,
+            "ended_ms": 1066.7,
+            "delay_ms": 600,
+            "payload_bytes": 239797,
+            "wire_bytes": 239890,
+            "status": 200,
+            "cache_control": "private, no-store",
+            "etag": ""
+          },
+          {
+            "method": "GET",
+            "path": "/api/user/model-detection/featured/00000000000000000000000000000003/cover",
+            "started_ms": 462.2,
+            "ended_ms": 1076.1,
+            "delay_ms": 600,
+            "payload_bytes": 238300,
+            "wire_bytes": 238393,
+            "status": 200,
+            "cache_control": "private, no-store",
+            "etag": ""
+          },
+          {
+            "method": "GET",
+            "path": "/api/user/model-detection/featured/00000000000000000000000000000004/cover",
+            "started_ms": 462.6,
+            "ended_ms": 1066.8,
+            "delay_ms": 600,
+            "payload_bytes": 239402,
+            "wire_bytes": 239495,
+            "status": 200,
+            "cache_control": "private, no-store",
+            "etag": ""
+          },
+          {
+            "method": "GET",
+            "path": "/api/user/model-detection/featured/00000000000000000000000000000005/cover",
+            "started_ms": 462.9,
+            "ended_ms": 1075.8,
+            "delay_ms": 600,
+            "payload_bytes": 239736,
+            "wire_bytes": 239829,
+            "status": 200,
+            "cache_control": "private, no-store",
+            "etag": ""
+          },
+          {
+            "method": "GET",
+            "path": "/api/user/model-detection/featured/00000000000000000000000000000004/content",
+            "started_ms": 463.1,
+            "ended_ms": 1366.6,
+            "delay_ms": 900,
+            "payload_bytes": 516,
+            "wire_bytes": 516,
+            "status": 200,
+            "cache_control": "private, no-store",
+            "etag": ""
+          },
+          {
+            "method": "GET",
+            "path": "/api/user/model-detection/featured/00000000000000000000000000000007/cover",
+            "started_ms": 1067.6,
+            "ended_ms": 1675.2,
+            "delay_ms": 600,
+            "payload_bytes": 239281,
+            "wire_bytes": 239374,
+            "status": 200,
+            "cache_control": "private, no-store",
+            "etag": ""
+          },
+          {
+            "method": "GET",
+            "path": "/api/user/model-detection/featured/00000000000000000000000000000006/cover",
+            "started_ms": 1067.7,
+            "ended_ms": 1675.1,
+            "delay_ms": 600,
+            "payload_bytes": 239721,
+            "wire_bytes": 239814,
+            "status": 200,
+            "cache_control": "private, no-store",
+            "etag": ""
+          }
+        ]
+      },
+      {
+        "title_visible_ms": 845.1,
+        "central_cover_visible_ms": 1133.0,
+        "preview_iframe_mounted_ms": 1415.6,
+        "preview_pixel_visible_ms": 1945.3,
+        "preview_box": {
+          "x": 557.1,
+          "y": 230,
+          "width": 524.4,
+          "height": 295
+        },
+        "featured_request_count": 9,
+        "featured_payload_bytes": 1676132,
+        "featured_wire_bytes": 1675954,
+        "events": [
+          {
+            "method": "GET",
+            "path": "/api/user/model-detection/featured",
+            "started_ms": 76.9,
+            "ended_ms": 437.2,
+            "delay_ms": 350,
+            "payload_bytes": 1040,
+            "wire_bytes": 211,
+            "status": 200,
+            "cache_control": "private, no-store",
+            "etag": ""
+          },
+          {
+            "method": "GET",
+            "path": "/api/user/model-detection/featured/00000000000000000000000000000001/cover",
+            "started_ms": 463.1,
+            "ended_ms": 1071.7,
+            "delay_ms": 600,
+            "payload_bytes": 238339,
+            "wire_bytes": 238432,
+            "status": 200,
+            "cache_control": "private, no-store",
+            "etag": ""
+          },
+          {
+            "method": "GET",
+            "path": "/api/user/model-detection/featured/00000000000000000000000000000003/cover",
+            "started_ms": 463.3,
+            "ended_ms": 1072.7,
+            "delay_ms": 600,
+            "payload_bytes": 238300,
+            "wire_bytes": 238393,
+            "status": 200,
+            "cache_control": "private, no-store",
+            "etag": ""
+          },
+          {
+            "method": "GET",
+            "path": "/api/user/model-detection/featured/00000000000000000000000000000002/cover",
+            "started_ms": 463.4,
+            "ended_ms": 1067.5,
+            "delay_ms": 600,
+            "payload_bytes": 239797,
+            "wire_bytes": 239890,
+            "status": 200,
+            "cache_control": "private, no-store",
+            "etag": ""
+          },
+          {
+            "method": "GET",
+            "path": "/api/user/model-detection/featured/00000000000000000000000000000004/cover",
+            "started_ms": 463.6,
+            "ended_ms": 1072.2,
+            "delay_ms": 600,
+            "payload_bytes": 239402,
+            "wire_bytes": 239495,
+            "status": 200,
+            "cache_control": "private, no-store",
+            "etag": ""
+          },
+          {
+            "method": "GET",
+            "path": "/api/user/model-detection/featured/00000000000000000000000000000004/content",
+            "started_ms": 463.7,
+            "ended_ms": 1369.9,
+            "delay_ms": 900,
+            "payload_bytes": 516,
+            "wire_bytes": 516,
+            "status": 200,
+            "cache_control": "private, no-store",
+            "etag": ""
+          },
+          {
+            "method": "GET",
+            "path": "/api/user/model-detection/featured/00000000000000000000000000000005/cover",
+            "started_ms": 463.9,
+            "ended_ms": 1071.8,
+            "delay_ms": 600,
+            "payload_bytes": 239736,
+            "wire_bytes": 239829,
+            "status": 200,
+            "cache_control": "private, no-store",
+            "etag": ""
+          },
+          {
+            "method": "GET",
+            "path": "/api/user/model-detection/featured/00000000000000000000000000000006/cover",
+            "started_ms": 1068.2,
+            "ended_ms": 1681.7,
+            "delay_ms": 600,
+            "payload_bytes": 239721,
+            "wire_bytes": 239814,
+            "status": 200,
+            "cache_control": "private, no-store",
+            "etag": ""
+          },
+          {
+            "method": "GET",
+            "path": "/api/user/model-detection/featured/00000000000000000000000000000007/cover",
+            "started_ms": 1072.6,
+            "ended_ms": 1682.6,
+            "delay_ms": 600,
+            "payload_bytes": 239281,
+            "wire_bytes": 239374,
+            "status": 200,
+            "cache_control": "private, no-store",
+            "etag": ""
+          }
+        ]
+      },
+      {
+        "title_visible_ms": 838.5,
+        "central_cover_visible_ms": 1125.6,
+        "preview_iframe_mounted_ms": 1409.7,
+        "preview_pixel_visible_ms": 1926.4,
+        "preview_box": {
+          "x": 557.1,
+          "y": 230,
+          "width": 524.4,
+          "height": 295
+        },
+        "featured_request_count": 9,
+        "featured_payload_bytes": 1676132,
+        "featured_wire_bytes": 1675954,
+        "events": [
+          {
+            "method": "GET",
+            "path": "/api/user/model-detection/featured",
+            "started_ms": 68.9,
+            "ended_ms": 424.1,
+            "delay_ms": 350,
+            "payload_bytes": 1040,
+            "wire_bytes": 211,
+            "status": 200,
+            "cache_control": "private, no-store",
+            "etag": ""
+          },
+          {
+            "method": "GET",
+            "path": "/api/user/model-detection/featured/00000000000000000000000000000001/cover",
+            "started_ms": 443.6,
+            "ended_ms": 1048.6,
+            "delay_ms": 600,
+            "payload_bytes": 238339,
+            "wire_bytes": 238432,
+            "status": 200,
+            "cache_control": "private, no-store",
+            "etag": ""
+          },
+          {
+            "method": "GET",
+            "path": "/api/user/model-detection/featured/00000000000000000000000000000002/cover",
+            "started_ms": 443.7,
+            "ended_ms": 1051.1,
+            "delay_ms": 600,
+            "payload_bytes": 239797,
+            "wire_bytes": 239890,
+            "status": 200,
+            "cache_control": "private, no-store",
+            "etag": ""
+          },
+          {
+            "method": "GET",
+            "path": "/api/user/model-detection/featured/00000000000000000000000000000003/cover",
+            "started_ms": 443.9,
+            "ended_ms": 1050.0,
+            "delay_ms": 600,
+            "payload_bytes": 238300,
+            "wire_bytes": 238393,
+            "status": 200,
+            "cache_control": "private, no-store",
+            "etag": ""
+          },
+          {
+            "method": "GET",
+            "path": "/api/user/model-detection/featured/00000000000000000000000000000004/cover",
+            "started_ms": 444.0,
+            "ended_ms": 1058.2,
+            "delay_ms": 600,
+            "payload_bytes": 239402,
+            "wire_bytes": 239495,
+            "status": 200,
+            "cache_control": "private, no-store",
+            "etag": ""
+          },
+          {
+            "method": "GET",
+            "path": "/api/user/model-detection/featured/00000000000000000000000000000004/content",
+            "started_ms": 444.2,
+            "ended_ms": 1346.4,
+            "delay_ms": 900,
+            "payload_bytes": 516,
+            "wire_bytes": 516,
+            "status": 200,
+            "cache_control": "private, no-store",
+            "etag": ""
+          },
+          {
+            "method": "GET",
+            "path": "/api/user/model-detection/featured/00000000000000000000000000000005/cover",
+            "started_ms": 444.4,
+            "ended_ms": 1058.1,
+            "delay_ms": 600,
+            "payload_bytes": 239736,
+            "wire_bytes": 239829,
+            "status": 200,
+            "cache_control": "private, no-store",
+            "etag": ""
+          },
+          {
+            "method": "GET",
+            "path": "/api/user/model-detection/featured/00000000000000000000000000000006/cover",
+            "started_ms": 1049.4,
+            "ended_ms": 1659.5,
+            "delay_ms": 600,
+            "payload_bytes": 239721,
+            "wire_bytes": 239814,
+            "status": 200,
+            "cache_control": "private, no-store",
+            "etag": ""
+          },
+          {
+            "method": "GET",
+            "path": "/api/user/model-detection/featured/00000000000000000000000000000007/cover",
+            "started_ms": 1050.7,
+            "ended_ms": 1660.8,
+            "delay_ms": 600,
+            "payload_bytes": 239281,
+            "wire_bytes": 239374,
+            "status": 200,
+            "cache_control": "private, no-store",
+            "etag": ""
+          }
+        ]
+      }
+    ]
+  },
+  "summary": {
+    "first_entry": {
+      "median": {
+        "title_visible_ms": 894.0,
+        "central_cover_visible_ms": 1681.9,
+        "preview_iframe_mounted_ms": 1712.1,
+        "preview_pixel_visible_ms": 2091.3,
+        "featured_request_count": 9,
+        "featured_payload_bytes": 1676132,
+        "featured_wire_bytes": 1675954
+      },
+      "range": {
+        "title_visible_ms": [
+          890.5,
+          906.0
+        ],
+        "central_cover_visible_ms": [
+          1181.3,
+          1705.2
+        ],
+        "preview_iframe_mounted_ms": [
+          1685.1,
+          1967.3
+        ],
+        "preview_pixel_visible_ms": [
+          2043.2,
+          2113.3
+        ],
+        "featured_request_count": [
+          9,
+          9
+        ],
+        "featured_payload_bytes": [
+          1676132,
+          1676132
+        ],
+        "featured_wire_bytes": [
+          1675954,
+          1675954
+        ]
+      }
+    },
+    "ordinary_refresh": {
+      "median": {
+        "title_visible_ms": 845.1,
+        "central_cover_visible_ms": 1133.0,
+        "preview_iframe_mounted_ms": 1415.6,
+        "preview_pixel_visible_ms": 1945.3,
+        "featured_request_count": 9,
+        "featured_payload_bytes": 1676132,
+        "featured_wire_bytes": 1675954
+      },
+      "range": {
+        "title_visible_ms": [
+          838.5,
+          847.4
+        ],
+        "central_cover_visible_ms": [
+          1125.6,
+          1135.6
+        ],
+        "preview_iframe_mounted_ms": [
+          1409.7,
+          1419.7
+        ],
+        "preview_pixel_visible_ms": [
+          1926.4,
+          1961.1
+        ],
+        "featured_request_count": [
+          9,
+          9
+        ],
+        "featured_payload_bytes": [
+          1676132,
+          1676132
+        ],
+        "featured_wire_bytes": [
+          1675954,
+          1675954
+        ]
+      }
+    }
+  }
+}

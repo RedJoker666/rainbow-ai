@@ -1,6 +1,6 @@
 import { runInNewContext } from 'node:vm'
 
-import { render, screen, waitFor } from '@testing-library/react'
+import { fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { expect, it, vi } from 'vitest'
 
 import { FeaturedPreview } from '../featured-preview'
@@ -128,6 +128,124 @@ it.each([
     expect(onCover).not.toHaveBeenCalled()
   }
 )
+
+it('reports a raster preview ready only after the loaded image decodes', async () => {
+  const ready = vi.fn()
+  const failed = vi.fn()
+  let finish!: () => void
+  const decode = vi.fn(
+    () =>
+      new Promise<void>((resolve) => {
+        finish = resolve
+      })
+  )
+  render(
+    <FeaturedPreview
+      artwork={{ format: 'png', content: png }}
+      mode='interactive'
+      onReady={ready}
+      onError={failed}
+    />
+  )
+  const image = screen.getByRole('img', { name: 'Detection artwork' })
+  Object.defineProperty(image, 'decode', { configurable: true, value: decode })
+
+  fireEvent.load(image)
+  expect(decode).toHaveBeenCalledOnce()
+  expect(ready).not.toHaveBeenCalled()
+  finish()
+  await waitFor(() => expect(ready).toHaveBeenCalledOnce())
+  expect(failed).not.toHaveBeenCalled()
+})
+
+it('ignores a decode that finishes after the raster preview unmounts', async () => {
+  const ready = vi.fn()
+  const failed = vi.fn()
+  let finish!: () => void
+  const decode = vi.fn(
+    () =>
+      new Promise<void>((resolve) => {
+        finish = resolve
+      })
+  )
+  const { unmount } = render(
+    <FeaturedPreview
+      artwork={{ format: 'png', content: png }}
+      mode='interactive'
+      onReady={ready}
+      onError={failed}
+    />
+  )
+  const image = screen.getByRole('img', { name: 'Detection artwork' })
+  Object.defineProperty(image, 'decode', { configurable: true, value: decode })
+  fireEvent.load(image)
+  unmount()
+  finish()
+  await Promise.resolve()
+  expect(ready).not.toHaveBeenCalled()
+  expect(failed).not.toHaveBeenCalled()
+})
+
+it('reports an HTML preview ready after load and one paint opportunity', () => {
+  const ready = vi.fn()
+  const paints = new Map<number, FrameRequestCallback>()
+  let nextPaint = 0
+  vi.spyOn(window, 'requestAnimationFrame').mockImplementation((callback) => {
+    const id = ++nextPaint
+    paints.set(id, callback)
+    return id
+  })
+  render(
+    <FeaturedPreview artwork={artwork} mode='interactive' onReady={ready} />
+  )
+
+  fireEvent.load(screen.getByTitle('Interactive drawing preview'))
+  expect(ready).not.toHaveBeenCalled()
+  paints.get(nextPaint)?.(0)
+  expect(ready).toHaveBeenCalledOnce()
+})
+
+it('cancels a pending paint on unmount and ignores stale document events', () => {
+  const ready = vi.fn()
+  const paints = new Map<number, FrameRequestCallback>()
+  let nextPaint = 0
+  vi.spyOn(window, 'requestAnimationFrame').mockImplementation((callback) => {
+    const id = ++nextPaint
+    paints.set(id, callback)
+    return id
+  })
+  const cancel = vi
+    .spyOn(window, 'cancelAnimationFrame')
+    .mockImplementation(() => {})
+  const { rerender, unmount } = render(
+    <FeaturedPreview artwork={artwork} mode='interactive' onReady={ready} />
+  )
+  const oldFrame = screen.getByTitle<HTMLIFrameElement>(
+    'Interactive drawing preview'
+  )
+  fireEvent.load(oldFrame)
+  rerender(
+    <FeaturedPreview
+      artwork={{ format: 'html', content: '<main>Next</main>' }}
+      mode='interactive'
+      onReady={ready}
+    />
+  )
+  fireEvent.load(oldFrame)
+  const stalePaint = paints.get(1)
+  stalePaint?.(0)
+  expect(ready).not.toHaveBeenCalled()
+
+  const current = screen.getByTitle<HTMLIFrameElement>(
+    'Interactive drawing preview'
+  )
+  fireEvent.load(current)
+  const currentPaint = paints.get(nextPaint)
+  unmount()
+  expect(cancel).toHaveBeenCalled()
+  currentPaint?.(0)
+  expect(ready).not.toHaveBeenCalled()
+})
 
 // jsdom doesn't execute sandboxed data documents. Run only the trusted capture
 // bootstrap from the rendered frame, with browser drawing APIs as boundaries.

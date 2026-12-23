@@ -10,9 +10,11 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { api } from '@/lib/http-client'
 import { ROLE } from '@/lib/roles'
 import { getServerErrorStatus } from '@/lib/server-error-message'
+import { Route } from '@/routes/_authenticated/model-detection/index'
 import { useAuthStore, type AuthBundle } from '@/stores/auth-store'
 
 import {
+  prefetchFeaturedGallery,
   useFeaturedContent,
   useFeaturedCover,
   useFeaturedGallery,
@@ -86,6 +88,20 @@ function success(data: unknown) {
   return { data: { success: true, data } }
 }
 
+function contentResponse(data: unknown, etag: string, status = 200): never {
+  return {
+    status,
+    data: status === 304 ? '' : { success: true, data },
+    headers: { etag },
+  } as never
+}
+
+function ifNoneMatch(headers: unknown): string | undefined {
+  if (!headers || typeof headers !== 'object') return
+  const value = (headers as Record<string, unknown>)['If-None-Match']
+  return typeof value === 'string' ? value : undefined
+}
+
 function signInAdmin(id = 7) {
   useAuthStore.getState().auth.setBundle({
     ...bundle,
@@ -132,6 +148,58 @@ it('waits for an active signed-in viewer, then accepts an empty gallery', async 
     endpoint,
     expect.objectContaining({ signal: expect.any(AbortSignal) })
   )
+})
+
+it('shares one route prefetch with a dashboard mounting during or just after it', async () => {
+  const pending = pendingResponse()
+  const get = vi.spyOn(api, 'get').mockReturnValue(pending.promise)
+  void prefetchFeaturedGallery(client)
+  await waitFor(() => expect(get).toHaveBeenCalledTimes(1))
+
+  const during = renderHook(() => useFeaturedGallery(true), { wrapper })
+  await act(async () => {
+    pending.resolve(success(gallery))
+    await pending.promise
+  })
+  await waitFor(() => expect(during.result.current.data).toEqual(gallery))
+  expect(get).toHaveBeenCalledTimes(1)
+  during.unmount()
+
+  client.clear()
+  get.mockResolvedValueOnce(success({ items: [], default_id: '' }))
+  await prefetchFeaturedGallery(client)
+  const after = renderHook(() => useFeaturedGallery(true), { wrapper })
+  await waitFor(() =>
+    expect(after.result.current.data).toEqual({ items: [], default_id: '' })
+  )
+  expect(get).toHaveBeenCalledTimes(2)
+})
+
+it('prefetches only after sign-in when the router actually enters the all-detections tab', async () => {
+  const get = vi.spyOn(api, 'get').mockResolvedValue(success(gallery))
+  const beforeLoad = Route.options.beforeLoad
+  if (!beforeLoad) throw new Error('Missing model detection route guard')
+  expect(Route.options.preload).toBe(false)
+
+  useAuthStore.getState().auth.reset()
+  void prefetchFeaturedGallery(client)
+  expect(get).not.toHaveBeenCalled()
+
+  useAuthStore.getState().auth.setBundle(bundle)
+  const load = (tab: 'all' | 'drawing' | undefined, preload: boolean) =>
+    beforeLoad({
+      abortController: new AbortController(),
+      preload,
+      search: tab ? { tab } : {},
+      context: { queryClient: client },
+    } as never)
+
+  load('all', true)
+  load('drawing', false)
+  expect(get).not.toHaveBeenCalled()
+
+  await load('all', false)
+  await waitFor(() => expect(get).toHaveBeenCalledTimes(1))
 })
 
 it('rechecks on foreground and while visible, and cancels polling in an inactive tab', async () => {
@@ -268,10 +336,118 @@ it('cancels old selections and hidden previews even if the transport resolves la
   )
 })
 
+it('revalidates content on every mount and reuses only a paired 304 body', async () => {
+  const etag = '"content-v1"'
+  const requests: Array<string | undefined> = []
+  vi.spyOn(api, 'get').mockImplementation(async (_url, config) => {
+    const sent = ifNoneMatch(config?.headers)
+    requests.push(sent)
+    return sent === etag
+      ? contentResponse(undefined, etag, 304)
+      : contentResponse(artwork, etag)
+  })
+
+  const card = renderHook(() => useFeaturedContent(item.id, true), { wrapper })
+  await waitFor(() => expect(card.result.current.data).toEqual(artwork))
+  card.unmount()
+  const viewer = renderHook(() => useFeaturedContent(item.id, true), {
+    wrapper,
+  })
+  await waitFor(() => expect(viewer.result.current.data).toEqual(artwork))
+
+  expect(requests).toEqual([undefined, etag])
+})
+
+it('retries a 304 without its retained body once and rejects a repeated 304', async () => {
+  const etag = '"content-v1"'
+  const get = vi
+    .spyOn(api, 'get')
+    .mockReturnValueOnce(contentResponse(undefined, etag, 304))
+    .mockResolvedValueOnce(contentResponse(artwork, etag))
+  const first = renderHook(() => useFeaturedContent(item.id, true), { wrapper })
+  await waitFor(() => expect(first.result.current.data).toEqual(artwork))
+  expect(get).toHaveBeenCalledTimes(2)
+
+  first.unmount()
+  const freshID = 'b'.repeat(32)
+  get
+    .mockResolvedValueOnce(contentResponse(undefined, etag, 304))
+    .mockResolvedValueOnce(contentResponse(undefined, etag, 304))
+  const second = renderHook(() => useFeaturedContent(freshID, true), {
+    wrapper,
+  })
+  await waitFor(() => expect(second.result.current.isError).toBe(true))
+  expect(get).toHaveBeenCalledTimes(4)
+})
+
+it('accepts a changed 200 from an older server and sends its new ETag next time', async () => {
+  const firstTag = '"content-v1"'
+  const secondTag = '"content-v2"'
+  const updated = { format: 'html', content: '<main>Updated</main>' } as const
+  const requests: Array<string | undefined> = []
+  vi.spyOn(api, 'get').mockImplementation(async (_url, config) => {
+    const sent = ifNoneMatch(config?.headers)
+    requests.push(sent)
+    if (sent === secondTag) return contentResponse(undefined, secondTag, 304)
+    if (sent === firstTag) return contentResponse(updated, secondTag)
+    return contentResponse(artwork, firstTag)
+  })
+
+  for (const expected of [artwork, updated, updated]) {
+    const view = renderHook(() => useFeaturedContent(item.id, true), {
+      wrapper,
+    })
+    await waitFor(() => expect(view.result.current.data).toEqual(expected))
+    view.unmount()
+  }
+  expect(requests).toEqual([undefined, firstTag, secondTag])
+})
+
+it('drops expired and least-recently-used content copies before conditional requests', async () => {
+  vi.useFakeTimers({ toFake: ['Date'] })
+  const now = Date.now()
+  const requests: Array<[string, string | undefined]> = []
+  vi.spyOn(api, 'get').mockImplementation(async (url, config) => {
+    const id = url.split('/').at(-2) ?? ''
+    const sent = ifNoneMatch(config?.headers)
+    requests.push([id, sent])
+    const etag = `"${id}"`
+    return sent === etag
+      ? contentResponse(undefined, etag, 304)
+      : contentResponse({ format: 'html', content: `<main>${id}</main>` }, etag)
+  })
+  const open = async (id: string) => {
+    const view = renderHook(() => useFeaturedContent(id, true), { wrapper })
+    await waitFor(() => expect(view.result.current.isSuccess).toBe(true))
+    view.unmount()
+  }
+
+  await open(item.id)
+  vi.setSystemTime(now + 30_001)
+  await open(item.id)
+  expect(requests.at(-1)).toEqual([item.id, undefined])
+
+  vi.setSystemTime(now + 31_000)
+  const ids = ['b', 'c', 'd', 'e'].map((character) => character.repeat(32))
+  for (const id of ids) await open(id)
+  await open(ids[1])
+  expect(requests.at(-1)).toEqual([ids[1], `"${ids[1]}"`])
+  await open(ids[0])
+  expect(requests.at(-1)).toEqual([ids[0], undefined])
+})
+
 it('checks availability again on viewer mount and clears previously cached bytes on 404', async () => {
-  vi.spyOn(api, 'get').mockImplementation(async (url) => {
+  const etag = '"content-v1"'
+  const requests: Array<string | undefined> = []
+  let denied = false
+  vi.spyOn(api, 'get').mockImplementation(async (url, config) => {
     if (url.endsWith('/cover')) return { data: cover }
-    return success(artwork)
+    const sent = ifNoneMatch(config?.headers)
+    requests.push(sent)
+    if (denied) throw { response: { status: 404 } }
+    return sent === etag
+      ? contentResponse(undefined, etag, 304)
+      : contentResponse(artwork, etag)
   })
   const preview = renderHook(() => useFeaturedContent(item.id, true), {
     wrapper,
@@ -279,23 +455,44 @@ it('checks availability again on viewer mount and clears previously cached bytes
   const image = renderHook(() => useFeaturedCover(item.id, true), { wrapper })
   await waitFor(() => expect(preview.result.current.data).toEqual(artwork))
   await waitFor(() => expect(image.result.current.data).toBe(cover))
-  vi.mocked(api.get).mockRejectedValueOnce({ response: { status: 404 } })
+  denied = true
   const viewer = renderHook(() => useFeaturedContent(item.id, true), {
     wrapper,
   })
   await waitFor(() => expect(viewer.result.current.isError).toBe(true))
   expect(preview.result.current.data).toBeUndefined()
   expect(image.result.current.data).toBeUndefined()
+
+  preview.unmount()
+  viewer.unmount()
+  image.unmount()
+  denied = false
+  const reopened = renderHook(() => useFeaturedContent(item.id, true), {
+    wrapper,
+  })
+  await waitFor(() => expect(reopened.result.current.data).toEqual(artwork))
+  expect(requests).toEqual([undefined, etag, undefined])
 })
 
-it.each(['unpublish', 'denied'])(
-  'purges the old preview when a gallery refresh reports %s',
+it.each(['unpublish', 401, 403])(
+  'purges the old preview and validator when a gallery refresh reports %s',
   async (change) => {
-    const get = vi
-      .spyOn(api, 'get')
-      .mockImplementation(async (url) =>
-        success(url === endpoint ? gallery : artwork)
-      )
+    const etag = '"content-v1"'
+    const contentRequests: Array<string | undefined> = []
+    const requestedFailure = typeof change === 'number' ? change : 0
+    let listResponse: 'gallery' | 'empty' = 'gallery'
+    let failure = 0
+    vi.spyOn(api, 'get').mockImplementation(async (url, config) => {
+      if (url === endpoint) {
+        if (failure) throw { response: { status: failure } }
+        return success(listResponse === 'empty' ? empty : gallery)
+      }
+      const sent = ifNoneMatch(config?.headers)
+      contentRequests.push(sent)
+      return sent === etag
+        ? contentResponse(undefined, etag, 304)
+        : contentResponse(artwork, etag)
+    })
     const { result } = renderHook(
       () => ({
         list: useFeaturedGallery(true),
@@ -304,8 +501,11 @@ it.each(['unpublish', 'denied'])(
       { wrapper }
     )
     await waitFor(() => expect(result.current.content.data).toEqual(artwork))
-    if (change === 'unpublish') get.mockResolvedValueOnce(success(empty))
-    else get.mockRejectedValueOnce({ response: { status: 403 } })
+    if (change === 'unpublish') {
+      listResponse = 'empty'
+    } else {
+      failure = requestedFailure
+    }
     await act(async () => {
       await result.current.list.refetch()
     })
@@ -313,8 +513,55 @@ it.each(['unpublish', 'denied'])(
     expect(result.current.list.data).toEqual(
       change === 'unpublish' ? empty : undefined
     )
+    failure = 0
+    listResponse = 'gallery'
+    await act(async () => {
+      await result.current.content.refetch()
+    })
+    expect(contentRequests.at(-1)).toBeUndefined()
   }
 )
+
+it('keeps content validators on token rotation but clears them on session switch and logout', async () => {
+  const etag = '"content-v1"'
+  const requests: Array<string | undefined> = []
+  vi.spyOn(api, 'get').mockImplementation(async (_url, config) => {
+    const sent = ifNoneMatch(config?.headers)
+    requests.push(sent)
+    return sent === etag
+      ? contentResponse(undefined, etag, 304)
+      : contentResponse(artwork, etag)
+  })
+  const open = async () => {
+    const view = renderHook(() => useFeaturedContent(item.id, true), {
+      wrapper,
+    })
+    await waitFor(() => expect(view.result.current.data).toEqual(artwork))
+    view.unmount()
+  }
+
+  await open()
+  act(() =>
+    useAuthStore.getState().auth.setBundle({
+      ...bundle,
+      access_token: 'renewed',
+      session: { ...bundle.session },
+    })
+  )
+  await open()
+  act(() =>
+    useAuthStore.getState().auth.setBundle({
+      ...bundle,
+      session: { ...bundle.session, sid: 'new-session' },
+    })
+  )
+  await open()
+  act(() => useAuthStore.getState().auth.reset())
+  act(() => useAuthStore.getState().auth.setBundle(bundle))
+  await open()
+
+  expect(requests).toEqual([undefined, etag, undefined, undefined])
+})
 
 it('keeps the scope on token refresh but purges data on relogin and logout', async () => {
   const pending = pendingResponse()
@@ -558,6 +805,50 @@ it('publishes the confirmed version and refreshes both lists and drawing history
   expect(post).toHaveBeenCalledTimes(2)
   expect(client.getQueryState(drawing)?.isInvalidated).toBe(true)
   expect(client.getQueryState(detail)?.isInvalidated).toBe(false)
+})
+
+it('cancels and discards an in-flight list refresh when an admin save commits', async () => {
+  signInAdmin()
+  const stale = pendingResponse()
+  const saved = {
+    ...gallery,
+    items: [{ ...item, title: 'Saved' }],
+  }
+  let reads = 0
+  const get = vi.spyOn(api, 'get').mockImplementation(async () => {
+    reads++
+    if (reads === 2) return stale.promise
+    return success(reads === 1 ? gallery : saved)
+  })
+  const put = vi.spyOn(api, 'put').mockResolvedValue(success(null) as never)
+  const { result } = renderHook(
+    () => ({
+      list: useFeaturedGallery(true),
+      update: useUpdateFeatured(),
+    }),
+    { wrapper }
+  )
+  await waitFor(() => expect(result.current.list.data).toEqual(gallery))
+  const refresh = result.current.list.refetch()
+  await waitFor(() => expect(get).toHaveBeenCalledTimes(2))
+  const staleSignal = get.mock.calls[1][1]?.signal
+
+  await act(async () => {
+    await result.current.update.mutateAsync({
+      id: item.id,
+      revision: 6,
+      title: 'Saved',
+    })
+  })
+  expect(staleSignal?.aborted).toBe(true)
+  await waitFor(() => expect(result.current.list.data).toEqual(saved))
+  expect(put).toHaveBeenCalledTimes(1)
+
+  await act(async () => {
+    stale.resolve(success(empty))
+    await refresh
+  })
+  expect(result.current.list.data).toEqual(saved)
 })
 
 it('sends only editable fields on update and preserves conflict and business failures', async () => {

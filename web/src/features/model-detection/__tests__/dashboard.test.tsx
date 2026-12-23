@@ -19,6 +19,7 @@ import { useAuthStore } from '@/stores/auth-store'
 
 import { DetectionDashboard } from '../dashboard'
 import type { DashboardSearch } from '../dashboard-search'
+import { prefetchFeaturedGallery } from '../featured-api'
 import { roundTime } from '../history-presentation'
 
 const artwork = {
@@ -43,10 +44,15 @@ const failed = {
   has_artwork: false,
 }
 
-function renderDashboard(initial: DashboardSearch = {}) {
-  const client = new QueryClient({
-    defaultOptions: { queries: { retry: false } },
-  })
+function renderDashboard(
+  initial: DashboardSearch = {},
+  existingClient?: QueryClient
+) {
+  const client =
+    existingClient ??
+    new QueryClient({
+      defaultOptions: { queries: { retry: false } },
+    })
   function Harness() {
     const [search, setSearch] = useState(initial)
     return (
@@ -1341,8 +1347,12 @@ describe('featured artwork and the private dashboard', () => {
     responses: {
       overview?: (params: OverviewRequest) => unknown
       featured?: () => unknown
-    } = {}
+    } = {},
+    prepare?: (client: QueryClient) => void
   ) {
+    const client = new QueryClient({
+      defaultOptions: { queries: { retry: false } },
+    })
     const read = vi
       .spyOn(api, 'get')
       .mockImplementation(async (path, config) => {
@@ -1373,9 +1383,30 @@ describe('featured artwork and the private dashboard', () => {
         } else throw new Error(path)
         return { data: { success: true, data } }
       })
-    renderDashboard()
+    prepare?.(client)
+    renderDashboard({}, client)
     return read
   }
+
+  it('takes over the in-flight route prefetch without requesting the gallery again', async () => {
+    const read = renderFeaturedDashboard({}, (client) => {
+      void prefetchFeaturedGallery(client)
+    })
+    const cards = await screen.findByRole('region', {
+      name: 'Featured artwork',
+    })
+    expect(
+      read.mock.calls.filter(([path]) => path.endsWith('/featured'))
+    ).toHaveLength(1)
+    await waitFor(() =>
+      expect(
+        within(cards).getByRole('button', {
+          name: /Harbor.*studio/,
+          current: true,
+        })
+      ).toBeVisible()
+    )
+  })
 
   it('keeps the same centered artwork when filtering and loading another page of models', async () => {
     const user = userEvent.setup()

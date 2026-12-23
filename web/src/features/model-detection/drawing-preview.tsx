@@ -1,4 +1,11 @@
-import { useLayoutEffect, useMemo, useRef, useState, type Ref } from 'react'
+import {
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  type Ref,
+  type SyntheticEvent,
+} from 'react'
 import { useTranslation } from 'react-i18next'
 
 import { cn } from '@/lib/utils'
@@ -10,6 +17,8 @@ type DrawingPreviewProps = {
   width?: number
   frameRef?: Ref<HTMLIFrameElement>
   bootstrap?: string
+  onReady?: () => void
+  onError?: () => void
 }
 
 // Start in a trusted head, before even the first byte of model output. Looking
@@ -94,6 +103,7 @@ export function DrawingPreview(props: DrawingPreviewProps) {
     }
     return { srcDoc: html }
   }, [card, featured, props.markup, props.bootstrap])
+  const documentKey = source.src ?? source.srcDoc
 
   const ref = useRef<HTMLDivElement>(null)
   const [size, setSize] = useState<Size>({ width: 0, height: 0 })
@@ -108,6 +118,38 @@ export function DrawingPreview(props: DrawingPreviewProps) {
     observer.observe(element)
     return () => observer.disconnect()
   }, [props.width])
+
+  const mounted = useRef(false)
+  const activeDocument = useRef<string | undefined>(undefined)
+  const paint = useRef<number | undefined>(undefined)
+  useLayoutEffect(() => {
+    mounted.current = true
+    activeDocument.current = documentKey
+    return () => {
+      mounted.current = false
+      activeDocument.current = undefined
+      if (paint.current !== undefined) {
+        cancelAnimationFrame(paint.current)
+        paint.current = undefined
+      }
+    }
+  }, [documentKey])
+
+  function loaded(event: SyntheticEvent<HTMLIFrameElement>) {
+    const frame = event.currentTarget
+    if (paint.current !== undefined) cancelAnimationFrame(paint.current)
+    const loadedDocument = documentKey
+    paint.current = requestAnimationFrame(() => {
+      paint.current = undefined
+      if (
+        mounted.current &&
+        activeDocument.current === loadedDocument &&
+        frame.isConnected
+      ) {
+        props.onReady?.()
+      }
+    })
+  }
 
   const ratio = viewport.width / viewport.height
   const width = props.width ?? size.width
@@ -133,7 +175,10 @@ export function DrawingPreview(props: DrawingPreviewProps) {
       style={style}
     >
       <iframe
+        key={documentKey}
         ref={props.frameRef}
+        onLoad={loaded}
+        onError={() => props.onError?.()}
         title={
           card || thumbnail
             ? t('Drawing thumbnail')

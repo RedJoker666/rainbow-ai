@@ -14,6 +14,8 @@ type FeaturedPreviewProps = {
   className?: string
   version?: string
   onCover?: (base64: string) => void
+  onReady?: () => void
+  onError?: () => void
 }
 
 const maxBytes = 512 * 1024
@@ -98,21 +100,72 @@ function CapturePreview(props: {
   )
 }
 
+function RasterPreview(props: {
+  artwork: FeaturedContent
+  mode: 'card' | 'interactive'
+  className?: string
+  onReady?: () => void
+  onError?: () => void
+}) {
+  const { t } = useTranslation()
+  const mounted = useRef(false)
+  useLayoutEffect(() => {
+    mounted.current = true
+    return () => {
+      mounted.current = false
+    }
+  }, [])
+
+  const card = props.mode === 'card'
+  const source = `data:image/${props.artwork.format};base64,${props.artwork.content}`
+  return (
+    <img
+      key={source}
+      src={source}
+      alt={card ? '' : t('Detection artwork')}
+      draggable={false}
+      className={cn(
+        'size-full object-contain',
+        props.className,
+        card && 'pointer-events-none select-none'
+      )}
+      onLoad={(event) => {
+        const image = event.currentTarget
+        void image.decode().then(
+          () => {
+            if (mounted.current && image.isConnected) props.onReady?.()
+          },
+          () => {
+            if (mounted.current && image.isConnected) props.onError?.()
+          }
+        )
+      }}
+      onError={() => props.onError?.()}
+    />
+  )
+}
+
 export function FeaturedPreview(props: FeaturedPreviewProps) {
   const { t } = useTranslation()
   const artwork = props.artwork
   if (artwork.format !== 'html') {
-    const card = props.mode === 'card'
+    if (props.mode !== 'capture') {
+      return (
+        <RasterPreview
+          artwork={artwork}
+          mode={props.mode}
+          className={props.className}
+          onReady={props.onReady}
+          onError={props.onError}
+        />
+      )
+    }
     return (
       <img
         src={`data:image/${artwork.format};base64,${artwork.content}`}
-        alt={card ? '' : t('Detection artwork')}
+        alt={t('Detection artwork')}
         draggable={false}
-        className={cn(
-          'size-full object-contain',
-          props.className,
-          card && 'pointer-events-none select-none'
-        )}
+        className={cn('size-full object-contain', props.className)}
       />
     )
   }
@@ -132,6 +185,8 @@ export function FeaturedPreview(props: FeaturedPreviewProps) {
       mode={props.mode}
       markup={artwork.content}
       className={props.className}
+      onReady={props.onReady}
+      onError={props.onError}
     />
   )
 }

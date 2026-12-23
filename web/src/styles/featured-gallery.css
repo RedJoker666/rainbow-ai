@@ -228,7 +228,7 @@
 
 @media (prefers-reduced-motion: no-preference) {
   .featured-track[data-entering] .featured-cover {
-    animation: featured-cover-enter 520ms cubic-bezier(0.16, 1, 0.3, 1)
+    animation: featured-cover-enter 200ms cubic-bezier(0.16, 1, 0.3, 1)
       backwards;
     animation-delay: var(--enter-delay, 0ms);
   }

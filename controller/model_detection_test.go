@@ -2,13 +2,17 @@ package controller
 
 import (
 	"bytes"
+	stdgzip "compress/gzip"
 	"context"
 	"encoding/base64"
+	"errors"
 	"fmt"
 	"image"
 	"image/color"
 	"image/gif"
 	"image/png"
+	"io"
+	"log"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -33,10 +37,46 @@ import (
 	"github.com/QuantumNous/new-api/setting/config"
 	"github.com/QuantumNous/new-api/setting/operation_setting"
 	"github.com/QuantumNous/new-api/setting/ratio_setting"
+	"github.com/alicebob/miniredis/v2"
+	gingzip "github.com/gin-contrib/gzip"
 	"github.com/gin-gonic/gin"
+	"github.com/go-redis/redis/v8"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"gorm.io/gorm"
+	gormlogger "gorm.io/gorm/logger"
 )
+
+type featuredRedisTestHook struct {
+	before func(context.Context, redis.Cmder) error
+}
+
+func (hook featuredRedisTestHook) BeforeProcess(
+	ctx context.Context,
+	command redis.Cmder,
+) (context.Context, error) {
+	return ctx, hook.before(ctx, command)
+}
+
+func (featuredRedisTestHook) AfterProcess(context.Context, redis.Cmder) error {
+	return nil
+}
+
+func (hook featuredRedisTestHook) BeforeProcessPipeline(
+	ctx context.Context,
+	commands []redis.Cmder,
+) (context.Context, error) {
+	for _, command := range commands {
+		if err := hook.before(ctx, command); err != nil {
+			return ctx, err
+		}
+	}
+	return ctx, nil
+}
+
+func (featuredRedisTestHook) AfterProcessPipeline(context.Context, []redis.Cmder) error {
+	return nil
+}
 
 func TestModelDetectionCompleteReply(t *testing.T) {
 	for _, tc := range []struct{ name, body, want string }{
@@ -1877,13 +1917,19 @@ func TestFeaturedArtworkGallery(t *testing.T) {
 	const manage = "/api/option/model-detection/featured"
 	const models = "/api/user/model-detection/models"
 	engine := gin.New()
-	engine.GET(models, middleware.UserAuth(), ModelDetectionModels)
-	engine.GET(history, middleware.UserAuth(), ListModelDetectionHistory)
-	engine.GET(history+"/:id", middleware.UserAuth(), GetModelDetectionHistoryDetail)
-	engine.GET(history+"/:id/artwork", middleware.UserAuth(), GetModelDetectionArtwork)
-	engine.GET(gallery, middleware.UserAuth(), ListFeaturedArtworks)
-	engine.GET(gallery+"/:id/content", middleware.UserAuth(), GetFeaturedArtworkContent)
-	engine.GET(gallery+"/:id/cover", middleware.UserAuth(), GetFeaturedArtworkCover)
+	engine.Use(
+		middleware.SkipGzipForFeaturedMedia(),
+		gingzip.Gzip(gingzip.DefaultCompression),
+	)
+	viewerRoutes := engine.Group("/api/user")
+	viewerRoutes.Use(middleware.DisableCache(), middleware.UserAuth())
+	viewerRoutes.GET("/model-detection/models", ModelDetectionModels)
+	viewerRoutes.GET("/model-detection/history", ListModelDetectionHistory)
+	viewerRoutes.GET("/model-detection/history/:id", GetModelDetectionHistoryDetail)
+	viewerRoutes.GET("/model-detection/history/:id/artwork", GetModelDetectionArtwork)
+	viewerRoutes.GET("/model-detection/featured", ListFeaturedArtworks)
+	viewerRoutes.GET("/model-detection/featured/:id/content", GetFeaturedArtworkContent)
+	viewerRoutes.GET("/model-detection/featured/:id/cover", GetFeaturedArtworkCover)
 	engine.GET(manage, middleware.AdminAuth(), ListManagedFeaturedArtworks)
 	engine.POST(manage+"/preview", middleware.AdminAuth(), PreviewFeaturedArtwork)
 	engine.POST(manage, middleware.AdminAuth(), PublishFeaturedArtwork)
@@ -2005,10 +2051,38 @@ func TestFeaturedArtworkGallery(t *testing.T) {
 				}
 			}
 		}
+		for _, session := range []*service.AuthBundle{nil, revoked, stale} {
+			for _, suffix := range []string{"cover", "content"} {
+				req := httptest.NewRequest(http.MethodGet, "https://test.example"+gallery+"/"+own.ID+"/"+suffix, nil)
+				if session != nil {
+					req.Header.Set("Authorization", "Bearer "+session.AccessToken)
+					req.Header.Set("X-Auth-Session", session.Session.SID)
+				}
+				req.Header.Set("If-None-Match", "*")
+				req.Header.Set("Accept-Encoding", "gzip")
+				res := httptest.NewRecorder()
+				engine.ServeHTTP(res, req)
+				assert.Equal(t, http.StatusUnauthorized, res.Code, suffix)
+				assert.NotEqual(t, http.StatusNotModified, res.Code, suffix)
+				assert.Empty(t, res.Header().Get("ETag"), suffix)
+				assert.Empty(t, res.Header().Get("Content-Encoding"), suffix)
+				assert.Contains(t, res.Header().Get("Cache-Control"), "no-store", suffix)
+				assert.NotContains(t, res.Body.String(), "\x89PNG", suffix)
+				assert.NotContains(t, res.Body.String(), "<canvas>", suffix)
+			}
+		}
 		require.NoError(t, db.Model(&other).Update("role", common.RoleCommonUser).Error)
 		assert.Equal(t, http.StatusForbidden, request(second, "GET", manage, nil).Code)
 		assert.Equal(t, http.StatusForbidden, request(second, "POST", manage+"/preview", gin.H{"round_id": poll.ID}).Code)
 		require.NoError(t, db.Model(&other).Update("role", common.RoleAdminUser).Error)
+	})
+	previousRedisEnabled, previousRedis := common.RedisEnabled, common.RDB
+	redisServer := miniredis.RunT(t)
+	redisClient := redis.NewClient(&redis.Options{Addr: redisServer.Addr()})
+	common.RedisEnabled, common.RDB = true, redisClient
+	t.Cleanup(func() {
+		_ = redisClient.Close()
+		common.RedisEnabled, common.RDB = previousRedisEnabled, previousRedis
 	})
 
 	for _, row := range rounds[2:] {
@@ -2081,22 +2155,409 @@ func TestFeaturedArtworkGallery(t *testing.T) {
 	assert.Empty(t, historyItems(member))
 	listing := request(member, "GET", gallery, nil)
 	assert.JSONEq(t, fmt.Sprintf(`{"success":true,"message":"","data":{"default_id":%q,"items":[{"id":%q,"title":"First","group":"GPT-PRO 企业组","model":"test-artist","format":"html","has_cover":true}]}}`, id, id), listing.Body.String())
+	publishedKey := featuredCacheKey("list", "1")
+	require.True(t, redisServer.Exists(publishedKey))
+	cached, err := redisServer.Get(publishedKey)
+	require.NoError(t, err)
+	for _, private := range []string{"round_id", "owner_id", "source", "can_publish", "private prompt", "private ending", "<canvas>"} {
+		assert.NotContains(t, cached, private)
+	}
+	// A hit must come from the revision entry, without reading the full list.
+	require.NoError(t, db.Model(&model.FeaturedArtwork{}).Where("id = ?", id).UpdateColumn("title", "Uncommitted shadow").Error)
+	hit := request(member, "GET", gallery, nil)
+	assert.Contains(t, hit.Body.String(), `"title":"First"`)
+	assert.NotContains(t, hit.Body.String(), "Uncommitted shadow")
+	require.NoError(t, db.Model(&model.FeaturedArtwork{}).Where("id = ?", id).UpdateColumn("title", "First").Error)
 	page := request(member, "GET", gallery+"/"+id+"/content", nil)
 	assert.JSONEq(t, fmt.Sprintf(`{"success":true,"message":"","data":{"format":"html","content":%q}}`, content), page.Body.String())
 	assert.Contains(t, page.Header().Get("Content-Type"), "application/json")
 	cover := request(member, "GET", gallery+"/"+id+"/cover", nil)
 	assert.Equal(t, "image/png", cover.Header().Get("Content-Type"))
-	_, err := png.Decode(bytes.NewReader(cover.Body.Bytes()))
+	_, err = png.Decode(bytes.NewReader(cover.Body.Bytes()))
 	require.NoError(t, err)
 	assert.NotContains(t, cover.Body.String(), "private suffix")
-	for _, res := range []*httptest.ResponseRecorder{listing, page, cover} {
-		assert.Equal(t, "private, no-store", res.Header().Get("Cache-Control"))
-		assert.Equal(t, "nosniff", res.Header().Get("X-Content-Type-Options"))
+	assert.Equal(t, "private, no-store", listing.Header().Get("Cache-Control"))
+	assert.Empty(t, listing.Header().Get("ETag"))
+	assert.Equal(t, "private, no-store", page.Header().Get("Cache-Control"))
+	assert.NotEmpty(t, page.Header().Get("ETag"))
+	assert.Equal(t, "nosniff", page.Header().Get("X-Content-Type-Options"))
+	assert.Equal(t,
+		"private, no-cache, must-revalidate",
+		cover.Header().Get("Cache-Control"),
+	)
+	assert.NotEmpty(t, cover.Header().Get("ETag"))
+	assert.Equal(t, "nosniff", cover.Header().Get("X-Content-Type-Options"))
+	coverETag := cover.Header().Get("ETag")
+	contentETag := page.Header().Get("ETag")
+	assert.NotEqual(t, coverETag, contentETag)
+	assert.Equal(t, featuredMediaETag(id, true), coverETag)
+	assert.Equal(t, featuredMediaETag(id, false), contentETag)
+
+	conditional := func(path, ifNoneMatch string) *httptest.ResponseRecorder {
+		t.Helper()
+		req := httptest.NewRequest(http.MethodGet, "https://test.example"+path, nil)
+		req.Header.Set("Authorization", "Bearer "+member.AccessToken)
+		req.Header.Set("X-Auth-Session", member.Session.SID)
+		req.Header.Set("If-None-Match", ifNoneMatch)
+		req.Header.Set("Accept-Encoding", "gzip")
+		res := httptest.NewRecorder()
+		engine.ServeHTTP(res, req)
+		return res
 	}
+	for _, target := range []struct {
+		name        string
+		path        string
+		etag        string
+		cachePolicy string
+	}{
+		{"cover", gallery + "/" + id + "/cover", coverETag, "private, no-cache, must-revalidate"},
+		{"content", gallery + "/" + id + "/content", contentETag, "private, no-store"},
+	} {
+		for _, candidate := range []struct {
+			name  string
+			value string
+		}{
+			{"exact", target.etag},
+			{"weak", strings.TrimPrefix(target.etag, "W/")},
+			{"list", `W/"stale-tag", ` + target.etag},
+			{"wildcard", "*"},
+		} {
+			t.Run("conditional "+target.name+" "+candidate.name, func(t *testing.T) {
+				res := conditional(target.path, candidate.value)
+				assert.Equal(t, http.StatusNotModified, res.Code, res.Body.String())
+				assert.Empty(t, res.Body.Bytes())
+				assert.Equal(t, target.etag, res.Header().Get("ETag"))
+				assert.Equal(t, target.cachePolicy, res.Header().Get("Cache-Control"))
+				assert.Equal(t, "nosniff", res.Header().Get("X-Content-Type-Options"))
+				assert.Empty(t, res.Header().Get("Content-Encoding"))
+				assert.Equal(t, "Accept-Encoding", res.Header().Get("Vary"))
+				if target.name == "cover" {
+					assert.Empty(t, res.Header().Get("Pragma"))
+					assert.Empty(t, res.Header().Get("Expires"))
+				}
+			})
+		}
+	}
+	for _, mismatch := range []struct {
+		name string
+		path string
+		etag string
+	}{
+		{"cover version", gallery + "/" + id + "/cover", `W/"featured-v0-cover"`},
+		{"cover cross-resource", gallery + "/" + id + "/cover", contentETag},
+		{"content version", gallery + "/" + id + "/content", `W/"featured-v0-content"`},
+		{"content cross-resource", gallery + "/" + id + "/content", coverETag},
+	} {
+		t.Run("conditional mismatch "+mismatch.name, func(t *testing.T) {
+			res := conditional(mismatch.path, mismatch.etag)
+			assert.Equal(t, http.StatusOK, res.Code, res.Body.String())
+			assert.NotEmpty(t, res.Body.Bytes())
+			assert.NotEqual(t, mismatch.etag, res.Header().Get("ETag"))
+		})
+	}
+
+	encoded := func(path, ifNoneMatch string) *httptest.ResponseRecorder {
+		t.Helper()
+		req := httptest.NewRequest(http.MethodGet, "https://test.example"+path, nil)
+		req.Header.Set("Authorization", "Bearer "+member.AccessToken)
+		req.Header.Set("X-Auth-Session", member.Session.SID)
+		req.Header.Set("Accept-Encoding", "gzip")
+		if ifNoneMatch != "" {
+			req.Header.Set("If-None-Match", ifNoneMatch)
+		}
+		res := httptest.NewRecorder()
+		engine.ServeHTTP(res, req)
+		return res
+	}
+	t.Run("production gzip and cache headers", func(t *testing.T) {
+		fullCover := encoded(gallery+"/"+id+"/cover", "")
+		require.Equal(t, http.StatusOK, fullCover.Code, fullCover.Body.String())
+		assert.Equal(t, cover.Body.Bytes(), fullCover.Body.Bytes())
+		assert.Empty(t, fullCover.Header().Get("Content-Encoding"))
+		assert.Equal(t, "Accept-Encoding", fullCover.Header().Get("Vary"))
+		assert.Equal(t, coverETag, fullCover.Header().Get("ETag"))
+		assert.Equal(t, "private, no-cache, must-revalidate", fullCover.Header().Get("Cache-Control"))
+		assert.Empty(t, fullCover.Header().Get("Pragma"))
+		assert.Empty(t, fullCover.Header().Get("Expires"))
+		assert.Equal(t, "nosniff", fullCover.Header().Get("X-Content-Type-Options"))
+
+		notModifiedCover := encoded(gallery+"/"+id+"/cover", coverETag)
+		require.Equal(t, http.StatusNotModified, notModifiedCover.Code)
+		assert.Empty(t, notModifiedCover.Body.Bytes())
+		assert.Empty(t, notModifiedCover.Header().Get("Content-Encoding"))
+		assert.Equal(t, coverETag, notModifiedCover.Header().Get("ETag"))
+		assert.Equal(t, "private, no-cache, must-revalidate", notModifiedCover.Header().Get("Cache-Control"))
+		assert.Empty(t, notModifiedCover.Header().Get("Pragma"))
+		assert.Empty(t, notModifiedCover.Header().Get("Expires"))
+
+		fullContent := encoded(gallery+"/"+id+"/content", "")
+		require.Equal(t, http.StatusOK, fullContent.Code)
+		assert.Equal(t, "gzip", fullContent.Header().Get("Content-Encoding"))
+		assert.Equal(t, "Accept-Encoding", fullContent.Header().Get("Vary"))
+		assert.Equal(t, "private, no-store", fullContent.Header().Get("Cache-Control"))
+		assert.Equal(t, contentETag, fullContent.Header().Get("ETag"))
+		reader, err := stdgzip.NewReader(bytes.NewReader(fullContent.Body.Bytes()))
+		require.NoError(t, err)
+		decoded, err := io.ReadAll(reader)
+		require.NoError(t, err)
+		require.NoError(t, reader.Close())
+		assert.Equal(t, page.Body.String(), string(decoded))
+
+		notModifiedContent := encoded(gallery+"/"+id+"/content", contentETag)
+		require.Equal(t, http.StatusNotModified, notModifiedContent.Code)
+		assert.Empty(t, notModifiedContent.Body.Bytes())
+		assert.Empty(t, notModifiedContent.Header().Get("Content-Encoding"))
+		assert.Equal(t, "Accept-Encoding", notModifiedContent.Header().Get("Vary"))
+		assert.Equal(t, contentETag, notModifiedContent.Header().Get("ETag"))
+		assert.Equal(t, "private, no-store", notModifiedContent.Header().Get("Cache-Control"))
+
+		fullList := encoded(gallery, "")
+		require.Equal(t, http.StatusOK, fullList.Code)
+		assert.Equal(t, "gzip", fullList.Header().Get("Content-Encoding"))
+		assert.Equal(t, "Accept-Encoding", fullList.Header().Get("Vary"))
+		assert.Equal(t, "private, no-store", fullList.Header().Get("Cache-Control"))
+		assert.Empty(t, fullList.Header().Get("ETag"))
+		listReader, err := stdgzip.NewReader(bytes.NewReader(fullList.Body.Bytes()))
+		require.NoError(t, err)
+		listBody, err := io.ReadAll(listReader)
+		require.NoError(t, err)
+		require.NoError(t, listReader.Close())
+		assert.Equal(t, listing.Body.String(), string(listBody))
+
+		unknownID := strings.Repeat("f", 32)
+		missingContent := encoded(gallery+"/"+unknownID+"/content", "")
+		assert.Equal(t, http.StatusNotFound, missingContent.Code)
+		assert.Equal(t, "gzip", missingContent.Header().Get("Content-Encoding"))
+		assert.Equal(t, "private, no-store", missingContent.Header().Get("Cache-Control"))
+		assert.Empty(t, missingContent.Header().Get("ETag"))
+		missingCover := encoded(gallery+"/"+unknownID+"/cover", "")
+		assert.Equal(t, http.StatusNotFound, missingCover.Code)
+		assert.Empty(t, missingCover.Header().Get("Content-Encoding"))
+		assert.Equal(t, "private, no-store", missingCover.Header().Get("Cache-Control"))
+		assert.Empty(t, missingCover.Header().Get("ETag"))
+
+		invalidQuery := encoded(gallery+"/"+id+"/cover?unexpected=1", "*")
+		assert.Equal(t, http.StatusBadRequest, invalidQuery.Code)
+		assert.Equal(t, "private, no-store", invalidQuery.Header().Get("Cache-Control"))
+		assert.Empty(t, invalidQuery.Header().Get("ETag"))
+		assert.NotEqual(t, http.StatusNotModified, invalidQuery.Code)
+	})
+
+	t.Run("conditional hit skips media sources", func(t *testing.T) {
+		require.True(t, redisServer.Del(featuredCacheKey("cover", id)))
+		require.True(t, redisServer.Del(featuredCacheKey("content", id)))
+		const callbackName = "test:featured-conditional-must-not-read-media"
+		require.NoError(t, db.Callback().Query().After("gorm:query").Register(
+			callbackName,
+			func(tx *gorm.DB) {
+				for _, field := range tx.Statement.Selects {
+					if field == "id, format, cover" ||
+						field == "id, format, html, image" {
+						tx.AddError(errors.New("conditional request read media columns"))
+						return
+					}
+				}
+			},
+		))
+		coverHit := conditional(gallery+"/"+id+"/cover", coverETag)
+		contentHit := conditional(gallery+"/"+id+"/content", contentETag)
+		require.NoError(t, db.Callback().Query().Remove(callbackName))
+		assert.Equal(t, http.StatusNotModified, coverHit.Code, coverHit.Body.String())
+		assert.Equal(t, http.StatusNotModified, contentHit.Code, contentHit.Body.String())
+		assert.Empty(t, coverHit.Body.Bytes())
+		assert.Empty(t, contentHit.Body.Bytes())
+		assert.Equal(t, http.StatusOK,
+			request(member, http.MethodGet, gallery+"/"+id+"/cover", nil).Code)
+		assert.Equal(t, http.StatusOK,
+			request(member, http.MethodGet, gallery+"/"+id+"/content", nil).Code)
+	})
+
+	t.Run("published media cache verifies visibility and degrades safely", func(t *testing.T) {
+		coverKey := featuredCacheKey("cover", id)
+		contentKey := featuredCacheKey("content", id)
+		require.True(t, redisServer.Exists(coverKey))
+		require.True(t, redisServer.Exists(contentKey))
+		assert.Greater(t, redisServer.TTL(coverKey), 29*time.Minute)
+		assert.LessOrEqual(t, redisServer.TTL(coverKey), featuredResourceCacheTTL)
+		assert.Greater(t, redisServer.TTL(contentKey), 29*time.Minute)
+		assert.LessOrEqual(t, redisServer.TTL(contentKey), featuredResourceCacheTTL)
+		cachedCover, err := redisServer.Get(coverKey)
+		require.NoError(t, err)
+		assert.Equal(t, cover.Body.Bytes(), []byte(cachedCover))
+		cachedContent, err := redisServer.Get(contentKey)
+		require.NoError(t, err)
+		assert.NotContains(t, cachedContent, "private prompt")
+
+		originalContent, err := model.GetFeaturedArtwork(t.Context(), id, false)
+		require.NoError(t, err)
+		originalCover, err := model.GetFeaturedArtwork(t.Context(), id, true)
+		require.NoError(t, err)
+		var alternate bytes.Buffer
+		require.NoError(t, png.Encode(&alternate, image.NewRGBA(image.Rect(0, 0, 4, 3))))
+		require.NoError(t, db.Model(&model.FeaturedArtwork{}).Where("id = ?", id).
+			Updates(map[string]any{
+				"html":  "<html><body>database fallback</body></html>",
+				"cover": alternate.Bytes(),
+			}).Error)
+		hitPage := request(member, http.MethodGet, gallery+"/"+id+"/content", nil)
+		hitCover := request(member, http.MethodGet, gallery+"/"+id+"/cover", nil)
+		assert.Equal(t, page.Body.String(), hitPage.Body.String())
+		assert.Equal(t, cover.Body.Bytes(), hitCover.Body.Bytes())
+		require.NoError(t, db.Model(&model.FeaturedArtwork{}).Where("id = ?", id).
+			Updates(map[string]any{
+				"html":  originalContent.HTML,
+				"cover": originalCover.Cover,
+			}).Error)
+
+		require.True(t, redisServer.Del(contentKey))
+		expired := request(member, http.MethodGet, gallery+"/"+id+"/content", nil)
+		assert.Equal(t, page.Body.String(), expired.Body.String())
+		require.True(t, redisServer.Exists(contentKey))
+
+		redisServer.Set(coverKey, "corrupt cover")
+		redisServer.Set(contentKey, `{"format":"html","content":}`)
+		corruptPage := request(member, http.MethodGet, gallery+"/"+id+"/content", nil)
+		corruptCover := request(member, http.MethodGet, gallery+"/"+id+"/cover", nil)
+		assert.Equal(t, page.Body.String(), corruptPage.Body.String())
+		assert.Equal(t, cover.Body.Bytes(), corruptCover.Body.Bytes())
+		repairedCover, err := redisServer.Get(coverKey)
+		require.NoError(t, err)
+		assert.NotEqual(t, "corrupt cover", repairedCover)
+
+		previousEnabled := common.RedisEnabled
+		common.RedisEnabled = false
+		disabledPage := request(member, http.MethodGet, gallery+"/"+id+"/content", nil)
+		disabledCover := request(member, http.MethodGet, gallery+"/"+id+"/cover", nil)
+		common.RedisEnabled = previousEnabled
+		assert.Equal(t, page.Body.String(), disabledPage.Body.String())
+		assert.Equal(t, cover.Body.Bytes(), disabledCover.Body.Bytes())
+
+		installHook := func(
+			before func(context.Context, redis.Cmder) error,
+		) func() {
+			client := redis.NewClient(&redis.Options{
+				Addr:       redisServer.Addr(),
+				MaxRetries: -1,
+			})
+			client.AddHook(featuredRedisTestHook{before: before})
+			common.RDB = client
+			return func() {
+				common.RDB = redisClient
+				_ = client.Close()
+			}
+		}
+		resourceCommand := func(command redis.Cmder, name string, kind string) bool {
+			arguments := command.Args()
+			if command.Name() != name || len(arguments) < 2 {
+				return false
+			}
+			key, ok := arguments[1].(string)
+			return ok && strings.HasPrefix(
+				key,
+				featuredCacheKey(kind, ""),
+			)
+		}
+
+		require.True(t, redisServer.Del(coverKey))
+		restoreReadFailure := installHook(func(
+			_ context.Context,
+			command redis.Cmder,
+		) error {
+			if resourceCommand(command, "get", "cover") {
+				return errors.New("fixture read failure")
+			}
+			return nil
+		})
+		readFailed := request(member, http.MethodGet, gallery+"/"+id+"/cover", nil)
+		restoreReadFailure()
+		assert.Equal(t, cover.Body.Bytes(), readFailed.Body.Bytes())
+		assert.False(t, redisServer.Exists(coverKey))
+
+		restoreWriteFailure := installHook(func(
+			_ context.Context,
+			command redis.Cmder,
+		) error {
+			if resourceCommand(command, "set", "cover") {
+				return errors.New("fixture write failure")
+			}
+			return nil
+		})
+		writeFailed := request(member, http.MethodGet, gallery+"/"+id+"/cover", nil)
+		restoreWriteFailure()
+		assert.Equal(t, cover.Body.Bytes(), writeFailed.Body.Bytes())
+		assert.False(t, redisServer.Exists(coverKey))
+
+		previousTimeout := featuredCacheTimeout
+		featuredCacheTimeout = 10 * time.Millisecond
+		restoreTimeout := installHook(func(
+			ctx context.Context,
+			command redis.Cmder,
+		) error {
+			if resourceCommand(command, "get", "cover") {
+				<-ctx.Done()
+				return ctx.Err()
+			}
+			return nil
+		})
+		timedOut := request(member, http.MethodGet, gallery+"/"+id+"/cover", nil)
+		restoreTimeout()
+		featuredCacheTimeout = previousTimeout
+		assert.Equal(t, cover.Body.Bytes(), timedOut.Body.Bytes())
+		assert.False(t, redisServer.Exists(coverKey))
+
+		var databaseLog bytes.Buffer
+		previousLogger := db.Logger
+		db.Logger = gormlogger.New(log.New(&databaseLog, "", 0), gormlogger.Config{
+			SlowThreshold:             time.Second,
+			LogLevel:                  gormlogger.Warn,
+			IgnoreRecordNotFoundError: true,
+			Colorful:                  false,
+		})
+		defer func() { db.Logger = previousLogger }()
+		var serverLog bytes.Buffer
+		common.LogWriterMu.Lock()
+		previousErrorWriter := gin.DefaultErrorWriter
+		gin.DefaultErrorWriter = &serverLog
+		common.LogWriterMu.Unlock()
+		defer func() {
+			common.LogWriterMu.Lock()
+			gin.DefaultErrorWriter = previousErrorWriter
+			common.LogWriterMu.Unlock()
+		}()
+		callbackName := "test:featured-visibility-failure"
+		require.NoError(t, db.Callback().Query().After("gorm:query").Register(
+			callbackName,
+			func(tx *gorm.DB) {
+				for _, field := range tx.Statement.Selects {
+					if strings.Contains(field, "has_cover") {
+						tx.AddError(errors.New("fixture visibility failure"))
+						return
+					}
+				}
+			},
+		))
+		defer db.Callback().Query().Remove(callbackName)
+		unavailable := request(member, http.MethodGet, gallery+"/"+id+"/content", nil)
+		assert.Equal(t, http.StatusServiceUnavailable, unavailable.Code, unavailable.Body.String())
+		combinedLogs := databaseLog.String() + serverLog.String()
+		assert.NotContains(t, combinedLogs, member.AccessToken)
+		assert.NotContains(t, combinedLogs, member.Session.SID)
+		assert.NotContains(t, combinedLogs, "private prompt")
+		assert.NotContains(t, combinedLogs, "<canvas>")
+		assert.NotContains(t, unavailable.Body.String(), "private prompt")
+		assert.NotContains(t, unavailable.Body.String(), "<canvas>")
+	})
+
 	version, revision = preview(poll.ID)
 	require.EqualValues(t, 1, revision)
 	pollID := publish(gin.H{"round_id": poll.ID, "revision": revision, "title": "Second", "version": version})
 	assert.Equal(t, http.StatusNotFound, request(member, "GET", gallery+"/"+pollID+"/cover", nil).Code)
+	missingCover := encoded(gallery+"/"+pollID+"/cover", "*")
+	assert.Equal(t, http.StatusNotFound, missingCover.Code)
+	assert.NotEqual(t, http.StatusNotModified, missingCover.Code)
+	assert.Empty(t, missingCover.Header().Get("ETag"))
+	assert.Empty(t, missingCover.Header().Get("Content-Encoding"))
+	assert.Equal(t, "private, no-store", missingCover.Header().Get("Cache-Control"))
 	for _, invalid := range [][]string{{id}, {pollID, pollID}, {id, own.ID}} {
 		assert.Equal(t, http.StatusBadRequest, request(curator, "PUT", manage+"/layout", gin.H{"revision": 2, "ids": invalid, "default_id": invalid[0]}).Code)
 	}
@@ -2105,6 +2566,13 @@ func TestFeaturedArtworkGallery(t *testing.T) {
 	assert.Equal(t, http.StatusOK, request(curator, "PUT", manage+"/"+id, gin.H{"revision": 3, "title": "Retained", "published": false}).Code)
 	for _, suffix := range []string{"cover", "content"} {
 		assert.Equal(t, http.StatusNotFound, request(member, "GET", gallery+"/"+id+"/"+suffix, nil).Code)
+		withdrawn := conditional(gallery+"/"+id+"/"+suffix, "*")
+		assert.Equal(t, http.StatusNotFound, withdrawn.Code, suffix)
+		assert.NotEqual(t, http.StatusNotModified, withdrawn.Code, suffix)
+		assert.Empty(t, withdrawn.Header().Get("ETag"), suffix)
+		assert.Empty(t, withdrawn.Header().Get("Content-Encoding"), suffix)
+		assert.Equal(t, "private, no-store", withdrawn.Header().Get("Cache-Control"), suffix)
+		assert.NotContains(t, withdrawn.Body.String(), "<canvas>", suffix)
 	}
 	assert.NotContains(t, request(member, "GET", gallery, nil).Body.String(), id)
 	assert.Contains(t, request(curator, "GET", history+"/"+own.ID, nil).Body.String(), "private prompt")
@@ -2123,6 +2591,158 @@ func TestFeaturedArtworkGallery(t *testing.T) {
 	assert.JSONEq(t, page.Body.String(), request(member, "GET", gallery+"/"+id+"/content", nil).Body.String())
 	assert.Equal(t, http.StatusForbidden, request(member, "GET", groupURL, nil).Code)
 	assert.Zero(t, calls.Load(), "viewing and curating must not send new model requests")
+
+	t.Run("public list cache follows committed revisions", func(t *testing.T) {
+		type publicList struct {
+			Data struct {
+				Items     []featuredCard `json:"items"`
+				DefaultID string         `json:"default_id"`
+			} `json:"data"`
+		}
+		public := func() publicList {
+			t.Helper()
+			res := request(member, http.MethodGet, gallery, nil)
+			require.Equal(t, http.StatusOK, res.Code, res.Body.String())
+			var decoded publicList
+			require.NoError(t, common.Unmarshal(res.Body.Bytes(), &decoded))
+			return decoded
+		}
+		cacheRaw := func(revision int64) string {
+			t.Helper()
+			raw, err := redisServer.Get(
+				featuredCacheKey("list", fmt.Sprint(revision)),
+			)
+			require.NoError(t, err)
+			return raw
+		}
+
+		currentRevision, err := model.FeaturedGalleryRevision(t.Context())
+		require.NoError(t, err)
+		before := public()
+		require.Len(t, before.Data.Items, 2)
+		require.True(t, redisServer.Exists(
+			featuredCacheKey("list", fmt.Sprint(currentRevision)),
+		))
+
+		rename := request(curator, http.MethodPut, manage+"/"+id, gin.H{
+			"revision": currentRevision,
+			"title":    "Cached rename",
+		})
+		require.Equal(t, http.StatusOK, rename.Code, rename.Body.String())
+		currentRevision++
+		renamed := public()
+		assert.Equal(t, "Cached rename", renamed.Data.Items[1].Title)
+		assert.NotContains(t, cacheRaw(currentRevision), "can_publish")
+
+		layout := request(curator, http.MethodPut, manage+"/layout", gin.H{
+			"revision":   currentRevision,
+			"ids":        []string{id, pollID},
+			"default_id": pollID,
+		})
+		require.Equal(t, http.StatusOK, layout.Code, layout.Body.String())
+		currentRevision++
+		reordered := public()
+		require.Len(t, reordered.Data.Items, 2)
+		assert.Equal(t, id, reordered.Data.Items[0].ID)
+		assert.Equal(t, pollID, reordered.Data.Items[1].ID)
+		assert.Equal(t, pollID, reordered.Data.DefaultID)
+
+		withdraw := request(curator, http.MethodPut, manage+"/"+pollID, gin.H{
+			"revision":  currentRevision,
+			"published": false,
+		})
+		require.Equal(t, http.StatusOK, withdraw.Code, withdraw.Body.String())
+		currentRevision++
+		afterWithdraw := public()
+		require.Len(t, afterWithdraw.Data.Items, 1)
+		assert.Equal(t, id, afterWithdraw.Data.Items[0].ID)
+		assert.Equal(t, id, afterWithdraw.Data.DefaultID)
+
+		republish := request(curator, http.MethodPut, manage+"/"+pollID, gin.H{
+			"revision":  currentRevision,
+			"published": true,
+		})
+		require.Equal(t, http.StatusOK, republish.Code, republish.Body.String())
+		currentRevision++
+		republished := public()
+		require.Len(t, republished.Data.Items, 2)
+		assert.Equal(t, id, republished.Data.DefaultID)
+
+		for _, itemID := range []string{pollID, id} {
+			change := request(curator, http.MethodPut, manage+"/"+itemID, gin.H{
+				"revision":  currentRevision,
+				"published": false,
+			})
+			require.Equal(t, http.StatusOK, change.Code, change.Body.String())
+			currentRevision++
+		}
+		empty := public()
+		assert.Empty(t, empty.Data.Items)
+		assert.Empty(t, empty.Data.DefaultID)
+		assert.Contains(t, cacheRaw(currentRevision), `"items":[]`)
+		assert.Contains(t, cacheRaw(currentRevision), `"default_id":""`)
+		emptyKey := featuredCacheKey("list", fmt.Sprint(currentRevision))
+		assert.Greater(t, redisServer.TTL(emptyKey), 4*time.Minute)
+		assert.LessOrEqual(t, redisServer.TTL(emptyKey), featuredListCacheTTL)
+		assert.NotContains(t, cacheRaw(currentRevision), "round_id")
+		assert.NotContains(t, cacheRaw(currentRevision), "owner_id")
+		assert.NotContains(t, cacheRaw(currentRevision), "can_publish")
+		assert.NotContains(t, cacheRaw(currentRevision), "private prompt")
+
+		revisionBeforeRollback := currentRevision
+		invalid := request(curator, http.MethodPut, manage+"/layout", gin.H{
+			"revision":   currentRevision,
+			"ids":        []string{id, id},
+			"default_id": id,
+		})
+		assert.Equal(t, http.StatusBadRequest, invalid.Code, invalid.Body.String())
+		unchanged, err := model.FeaturedGalleryRevision(t.Context())
+		require.NoError(t, err)
+		assert.Equal(t, revisionBeforeRollback, unchanged)
+		assert.Empty(t, public().Data.Items)
+		assert.True(t, redisServer.Exists(
+			featuredCacheKey("list", fmt.Sprint(revisionBeforeRollback)),
+		))
+		assert.False(t, redisServer.Exists(
+			featuredCacheKey("list", fmt.Sprint(revisionBeforeRollback+1)),
+		))
+
+		storeFeaturedListCache(
+			t.Context(),
+			[]featuredCard{{
+				ID: id, Title: "Late old response", Model: own.TargetModel,
+				Group: group, Format: "html", HasCover: true,
+			}},
+			id,
+			revisionBeforeRollback-1,
+		)
+		latest := public()
+		assert.Empty(t, latest.Data.Items)
+		assert.NotContains(
+			t,
+			cacheRaw(revisionBeforeRollback),
+			"Late old response",
+		)
+		assert.Contains(
+			t,
+			cacheRaw(revisionBeforeRollback-1),
+			"Late old response",
+		)
+
+		var managed struct {
+			Data struct {
+				Items []managedFeaturedCard `json:"items"`
+			} `json:"data"`
+		}
+		res := request(curator, http.MethodGet, manage, nil)
+		require.Equal(t, http.StatusOK, res.Code, res.Body.String())
+		require.NoError(t, common.Unmarshal(res.Body.Bytes(), &managed))
+		require.Len(t, managed.Data.Items, 2)
+		for _, item := range managed.Data.Items {
+			assert.NotContains(t, cacheRaw(revisionBeforeRollback), item.ID)
+		}
+		assert.Contains(t, res.Body.String(), `"can_publish":true`)
+	})
 	var logs []model.AuditLog
 	require.NoError(t, model.LOG_DB.Where("category = ?", model.AuditCategoryOperation).Find(&logs).Error)
 	require.NotEmpty(t, logs)

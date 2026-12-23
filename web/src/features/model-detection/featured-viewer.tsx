@@ -4,7 +4,7 @@ import {
   Cancel01Icon,
 } from '@hugeicons/core-free-icons'
 import { HugeiconsIcon } from '@hugeicons/react'
-import { useCallback, useRef, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 
 import { ErrorState } from '@/components/error-state'
@@ -19,18 +19,47 @@ import {
 import { getServerErrorStatus } from '@/lib/server-error-message'
 import { cn } from '@/lib/utils'
 
-import { useFeaturedContent, type FeaturedItem } from './featured-api'
+import {
+  useFeaturedContent,
+  useFeaturedScope,
+  type FeaturedItem,
+} from './featured-api'
 import { FeaturedPreview } from './featured-preview'
+
+const previewReadyTimeout = 12_000
 
 export function FeaturedPlayer(props: {
   id: string
   mode: 'card' | 'interactive'
 }) {
   const { t } = useTranslation()
+  const scope = useFeaturedScope()
   const query = useFeaturedContent(props.id, true)
-  const [failed, setFailed] = useState(false)
+  const [readyKey, setReadyKey] = useState<string>()
+  const [failedKey, setFailedKey] = useState<string>()
   const card = props.mode === 'card'
-  if (failed || query.isError) {
+  const loadKey =
+    query.data && query.isFetchedAfterMount && !query.isFetching
+      ? `${scope}:${props.id}:${query.dataUpdatedAt}`
+      : undefined
+  const unavailable = Boolean(loadKey && failedKey === loadKey)
+  const ready = Boolean(loadKey && readyKey === loadKey)
+
+  useEffect(() => {
+    if (!loadKey) {
+      setReadyKey(undefined)
+      setFailedKey(undefined)
+      return
+    }
+    if (ready || unavailable) return
+    const timeout = window.setTimeout(
+      () => setFailedKey(loadKey),
+      previewReadyTimeout
+    )
+    return () => window.clearTimeout(timeout)
+  }, [loadKey, ready, unavailable])
+
+  if (unavailable || query.isError) {
     if (card) {
       return (
         <span
@@ -49,7 +78,8 @@ export function FeaturedPlayer(props: {
         className='min-h-0'
         title={t('Could not load artwork.')}
         onRetry={() => {
-          setFailed(false)
+          setReadyKey(undefined)
+          setFailedKey(undefined)
           void query.refetch()
         }}
       />
@@ -61,12 +91,27 @@ export function FeaturedPlayer(props: {
     return card ? null : <LoadingState />
   }
   return (
-    <div
-      className={cn('absolute inset-0', card && 'pointer-events-none bg-black')}
-      onErrorCapture={() => setFailed(true)}
-    >
-      <FeaturedPreview artwork={query.data} mode={props.mode} />
-    </div>
+    <>
+      {!ready && !card && <LoadingState />}
+      <div
+        aria-hidden={!ready || undefined}
+        inert={!ready || undefined}
+        className={cn(
+          'absolute inset-0 transition-opacity duration-50 motion-reduce:transition-none',
+          ready ? 'opacity-100' : 'opacity-0',
+          card && ready && 'pointer-events-none bg-black'
+        )}
+        onErrorCapture={() => setFailedKey(loadKey)}
+      >
+        <FeaturedPreview
+          key={loadKey}
+          artwork={query.data}
+          mode={props.mode}
+          onReady={() => setReadyKey(loadKey)}
+          onError={() => setFailedKey(loadKey)}
+        />
+      </div>
+    </>
   )
 }
 

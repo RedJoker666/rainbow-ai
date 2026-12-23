@@ -4,6 +4,7 @@ import {
   useCallback,
   useEffect,
   useLayoutEffect,
+  useMemo,
   useRef,
   useState,
   type CSSProperties,
@@ -28,6 +29,39 @@ import { cn } from '@/lib/utils'
 
 import { useFeaturedCover, type FeaturedItem } from './featured-api'
 import { FeaturedPlayer } from './featured-viewer'
+
+function cyclicOffset(
+  index: number,
+  selected: number,
+  count: number,
+  loop: boolean
+): number {
+  let offset = index - selected
+  if (loop && Math.abs(offset) > count / 2) {
+    offset -= Math.sign(offset) * count
+  }
+  return offset
+}
+
+function coverSchedule(
+  items: FeaturedItem[],
+  selected: number,
+  loop: boolean
+): string[] {
+  return items
+    .map((item, index) => {
+      const offset = cyclicOffset(index, selected, items.length, loop)
+      return { id: item.id, hasCover: item.has_cover, offset }
+    })
+    .filter((item) => item.hasCover && Math.abs(item.offset) <= 3)
+    .sort(
+      (left, right) =>
+        Math.abs(left.offset) - Math.abs(right.offset) ||
+        left.offset - right.offset
+    )
+    .slice(0, 7)
+    .map((item) => item.id)
+}
 
 function useGalleryVisibility(api: CarouselApi) {
   const [visible, setVisible] = useState(false)
@@ -78,6 +112,13 @@ export function FeaturedCarousel(props: {
   const enabled = props.enabled && inView
   const multiple = props.items.length > 1
   const loop = props.items.length >= 4
+  const covers = useMemo(
+    () => coverSchedule(props.items, props.index, loop),
+    [loop, props.index, props.items]
+  )
+  const [requestedCovers, setRequestedCovers] = useState<Set<string>>(
+    () => new Set(covers.slice(0, 1))
+  )
   const hover = useRef<number | undefined>(undefined)
   const queuedHover = useRef<number | undefined>(undefined)
   const locked = useRef(false)
@@ -87,6 +128,30 @@ export function FeaturedCarousel(props: {
     hover.current = undefined
     queuedHover.current = undefined
   }, [])
+
+  useEffect(() => {
+    if (!enabled) return
+    setRequestedCovers((previous) => {
+      const next = new Set(covers.filter((id) => previous.has(id)))
+      const first = covers[0]
+      if (first && !next.has(first)) next.add(first)
+      return next
+    })
+  }, [covers, enabled])
+  useEffect(() => {
+    if (!enabled) return
+    const next = covers.find((id) => !requestedCovers.has(id))
+    if (!next) return
+    const timer = window.setTimeout(() => {
+      setRequestedCovers((previous) => {
+        if (!covers.includes(next)) return previous
+        const retained = new Set(covers.filter((id) => previous.has(id)))
+        retained.add(next)
+        return retained
+      })
+    }, 0)
+    return () => window.clearTimeout(timer)
+  }, [covers, enabled, requestedCovers])
 
   // Set the initial snap before revealing the track. Do not retain startIndex
   // in opts: switching loop modes would reset the user's current selection.
@@ -241,10 +306,7 @@ export function FeaturedCarousel(props: {
         {items.map((item, index) => {
           // The physical slide on the opposite end is moved by Embla, never
           // cloned. Give that same node its depth relative to the nearest end.
-          let offset = index - props.index
-          if (loop && Math.abs(offset) > items.length / 2) {
-            offset -= Math.sign(offset) * items.length
-          }
+          const offset = cyclicOffset(index, props.index, items.length, loop)
           const depth = Math.abs(offset)
           return (
             <CarouselItem
@@ -255,7 +317,7 @@ export function FeaturedCarousel(props: {
               aria-hidden={depth > 3}
               style={
                 {
-                  '--enter-delay': `${Math.min(depth, 3) * 70}ms`,
+                  '--enter-delay': `${Math.min(depth, 3) * 30}ms`,
                 } as CSSProperties
               }
             >
@@ -272,7 +334,11 @@ export function FeaturedCarousel(props: {
                   onPointerLeave={cancelHover}
                   onPointerCancel={cancelHover}
                 >
-                  {item.has_cover && enabled && <StaticCover id={item.id} />}
+                  {item.has_cover &&
+                    enabled &&
+                    requestedCovers.has(item.id) && (
+                      <StaticCover id={item.id} />
+                    )}
                   <CoverButton
                     item={item}
                     current={depth === 0}

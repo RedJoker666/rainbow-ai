@@ -276,6 +276,67 @@ func TestFeaturedArtworkTransactions(t *testing.T) {
 			assert.Equal(t, "New title", cards[slices.Index(orders[winner], c)].Title)
 			assertFeaturedLayout(t, 13, orders[winner][2], orders[winner]...)
 		})
+
+		t.Run(dialect+"/media-visibility", func(t *testing.T) {
+			useFeaturedArtworkDB(t, dialect)
+			ctx := t.Context()
+			var poster bytes.Buffer
+			require.NoError(t, png.Encode(&poster, image.NewRGBA(image.Rect(0, 0, 2, 2))))
+			const withCover, withoutCover, unpublished = "cover-visible", "html-visible", "withdrawn"
+			items := []FeaturedArtwork{
+				{ID: withCover, RoundID: "round-1", Source: DetectionDrawingManual,
+					TargetGroup: FeaturedArtworkGroup, TargetModel: "model-a", Title: "Cover",
+					Format: "png", Image: poster.Bytes(), Cover: poster.Bytes(),
+					Published: true, CreatedAt: 1, UpdatedAt: 1},
+				{ID: withoutCover, RoundID: "round-2", Source: DetectionDrawingManual,
+					TargetGroup: FeaturedArtworkGroup, TargetModel: "model-a", Title: "HTML",
+					Format: "html", HTML: "<canvas></canvas>",
+					Published: true, CreatedAt: 1, UpdatedAt: 1},
+				{ID: unpublished, RoundID: "round-3", Source: DetectionDrawingManual,
+					TargetGroup: FeaturedArtworkGroup, TargetModel: "model-a", Title: "Withdrawn",
+					Format: "png", Image: poster.Bytes(), Cover: poster.Bytes(),
+					Published: false, CreatedAt: 1, UpdatedAt: 1},
+			}
+			require.NoError(t, DB.Create(&items).Error)
+
+			checkVisibility := func(id, format string, hasCover, published bool) {
+				t.Helper()
+				visible, err := GetFeaturedArtworkVisibility(ctx, id)
+				content, contentErr := GetFeaturedArtwork(ctx, id, false)
+				poster, coverErr := GetFeaturedArtwork(ctx, id, true)
+				if !published {
+					assert.ErrorIs(t, err, gorm.ErrRecordNotFound)
+					assert.ErrorIs(t, contentErr, gorm.ErrRecordNotFound)
+					assert.ErrorIs(t, coverErr, gorm.ErrRecordNotFound)
+					return
+				}
+				require.NoError(t, err)
+				assert.Equal(t, id, visible.ID)
+				assert.Equal(t, format, visible.Format)
+				assert.Equal(t, hasCover, visible.HasCover)
+				assert.Empty(t, visible.HTML)
+				assert.Empty(t, visible.Image)
+				assert.Empty(t, visible.Cover)
+				require.NoError(t, contentErr)
+				assert.Equal(t, id, content.ID)
+				assert.Equal(t, format, content.Format)
+				require.NoError(t, coverErr)
+				assert.Equal(t, hasCover, len(poster.Cover) > 0)
+			}
+
+			checkVisibility(withCover, "png", true, true)
+			checkVisibility(withoutCover, "html", false, true)
+			checkVisibility(unpublished, "png", true, false)
+			_, err := GetFeaturedArtworkVisibility(ctx, withCover+"-other")
+			assert.ErrorIs(t, err, gorm.ErrRecordNotFound)
+
+			require.NoError(t, DB.Model(&FeaturedArtwork{}).Where("id = ?", withCover).
+				UpdateColumn("published", false).Error)
+			checkVisibility(withCover, "png", true, false)
+			require.NoError(t, DB.Model(&FeaturedArtwork{}).Where("id = ?", withCover).
+				UpdateColumn("published", true).Error)
+			checkVisibility(withCover, "png", true, true)
+		})
 	}
 }
 

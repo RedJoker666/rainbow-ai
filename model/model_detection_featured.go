@@ -132,6 +132,18 @@ func GetFeaturedArtwork(ctx context.Context, id string, cover bool) (FeaturedArt
 	return item, err
 }
 
+// GetFeaturedArtworkVisibility verifies the exact display ID and publication
+// state without loading either large media column.
+func GetFeaturedArtworkVisibility(ctx context.Context, id string) (FeaturedArtwork, error) {
+	var item FeaturedArtwork
+	err := DB.WithContext(ctx).Select("id, format, LENGTH(cover) > 0 AS has_cover").
+		Where("id = ? AND published = ?", id, true).Take(&item).Error
+	if err == nil && item.ID != id {
+		return FeaturedArtwork{}, gorm.ErrRecordNotFound
+	}
+	return item, err
+}
+
 // FeaturedArtworkIDs includes retained, unpublished copies: a source can only
 // be published once and must be restored through its existing gallery entry.
 func FeaturedArtworkIDs(ctx context.Context, roundIDs []string) (map[string]string, error) {

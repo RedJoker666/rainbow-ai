@@ -171,6 +171,12 @@ function current() {
   return screen.getByRole('button', { current: true })
 }
 
+function previewLayer(frame: HTMLElement) {
+  const layer = frame.parentElement?.parentElement
+  if (!layer) throw new Error('Missing preview layer')
+  return layer
+}
+
 it('collapses the loading region completely when nothing is published', async () => {
   vi.spyOn(api, 'get').mockResolvedValue(success({ items: [], default_id: '' }))
   const { container } = mount()
@@ -245,6 +251,207 @@ it('layers three progressively smaller covers per side of the default with one l
   const group = within(current()).getByTitle(dawn.group)
   expect(model).toHaveStyle('background-color: #6633c9; color: #fff')
   expect(group).toHaveStyle('background-color: #1252b1; color: #fff')
+})
+
+it.each([0, 4, 9])(
+  'loads the selected cover first, then six neighbours by circular distance at default %i',
+  async (selected) => {
+    const items = [...'0123456789'].map((character) => ({
+      ...dawn,
+      id: character.repeat(32),
+      title: `Cover ${character}`,
+    }))
+    const { get } = serve(items, items[selected])
+    mount()
+    await waitFor(() =>
+      expect(
+        get.mock.calls.filter(([path]) => path.endsWith('/cover'))
+      ).toHaveLength(7)
+    )
+    const loaded = get.mock.calls
+      .filter(([path]) => path.endsWith('/cover'))
+      .map(([path]) => path.split('/').at(-2))
+    expect(loaded[0]).toBe(items[selected].id)
+    expect(loaded).toHaveLength(
+      Math.min(7, items.filter((item) => item.has_cover).length)
+    )
+    expect(
+      loaded.map((id) =>
+        Math.min(
+          Math.abs(items.findIndex((item) => item.id === id) - selected),
+          items.length -
+            Math.abs(items.findIndex((item) => item.id === id) - selected)
+        )
+      )
+    ).toEqual([0, 1, 1, 2, 2, 3, 3])
+  }
+)
+
+it('skips missing covers without delaying the selected preview or the available neighbours', async () => {
+  const heading = { ...dawn, title: 'No cover', has_cover: false }
+  const { get } = serve([heading, tide, orbit], heading)
+  mount()
+
+  expect(await screen.findByTitle('Drawing thumbnail')).toBeInTheDocument()
+  expect(current()).toHaveAccessibleName(/No cover/)
+  await waitFor(() =>
+    expect(
+      get.mock.calls.some(([path]) => path === `${endpoint}/${tide.id}/cover`)
+    ).toBe(true)
+  )
+  expect(
+    get.mock.calls.some(([path]) => path === `${endpoint}/${heading.id}/cover`)
+  ).toBe(false)
+})
+
+it('reuses the same side cover and object URL when that card becomes selected', async () => {
+  const { get } = serve(cards, tide)
+  mount()
+  await screen.findByTitle('Drawing thumbnail')
+  await waitFor(() =>
+    expect(
+      get.mock.calls.filter(([path]) => path.endsWith('/cover'))
+    ).toHaveLength(3)
+  )
+  const tideSlide = screen
+    .getByRole('button', { name: /Tide/ })
+    .closest<HTMLElement>('[data-depth]')
+  if (!tideSlide) throw new Error('Missing Tide slide')
+  const image = tideSlide.querySelector('img')
+  if (!image) throw new Error('Missing Tide cover')
+  const source = image.src
+
+  fireEvent.click(screen.getByRole('button', { name: 'Next artwork' }))
+  await waitFor(() => expect(current()).toHaveAccessibleName(/Orbit/))
+  fireEvent.click(screen.getByRole('button', { name: 'Previous artwork' }))
+  await waitFor(() => expect(current()).toHaveAccessibleName(/Tide/))
+
+  expect(current().closest('[data-depth]')?.querySelector('img')).toBe(image)
+  expect(image.src).toBe(source)
+  expect(
+    get.mock.calls.filter(([path]) => path === `${endpoint}/${tide.id}/cover`)
+  ).toHaveLength(1)
+})
+
+it('starts the selected preview even while a slower side cover is pending', async () => {
+  const { get } = serve(cards, tide)
+  const normal = get.getMockImplementation()
+  if (!normal) throw new Error('Missing gallery server')
+  let releaseCover!: (value: { data: Blob }) => void
+  const pendingCover = new Promise<{ data: Blob }>((resolve) => {
+    releaseCover = resolve
+  })
+  get.mockImplementation(async (path, config) => {
+    if (path === `${endpoint}/${orbit.id}/cover`) return pendingCover
+    return normal(path, config)
+  })
+  mount()
+
+  expect(await screen.findByTitle('Drawing thumbnail')).toBeInTheDocument()
+  expect(current()).toHaveAccessibleName(/Tide/)
+  await waitFor(() =>
+    expect(get).toHaveBeenCalledWith(
+      `${endpoint}/${orbit.id}/cover`,
+      expect.anything()
+    )
+  )
+  await act(async () => releaseCover({ data: cover }))
+})
+
+it('keeps the selected cover and caption visible until the preview is ready', async () => {
+  serve(cards, tide)
+  mount()
+  const frame = await screen.findByTitle('Drawing thumbnail')
+  const cover = current().closest('[data-depth="0"]')?.querySelector('img')
+  expect(cover).toBeInTheDocument()
+  expect(previewLayer(frame)).toHaveClass('opacity-0')
+  expect(previewLayer(frame)).toHaveClass(
+    'transition-opacity',
+    'duration-50',
+    'motion-reduce:transition-none'
+  )
+  expect(current()).toHaveTextContent('Tide')
+
+  fireEvent.load(frame)
+  await waitFor(() => expect(previewLayer(frame)).toHaveClass('opacity-100'))
+  expect(cover).toBeInTheDocument()
+  expect(current()).toHaveTextContent('Tide')
+})
+
+it('removes a failed HTML preview and keeps the selected cover and controls available', async () => {
+  serve(cards, tide)
+  mount()
+  const frame = await screen.findByTitle('Drawing thumbnail')
+  const cover = current().closest('[data-depth="0"]')?.querySelector('img')
+
+  fireEvent.error(frame)
+
+  expect(screen.getByRole('status')).toHaveTextContent('Preview unavailable')
+  expect(screen.queryByTitle('Drawing thumbnail')).toBeNull()
+  expect(cover).toBeInTheDocument()
+  expect(current()).toBeEnabled()
+})
+
+it('times out a pending preview without hiding its cover and removes the faulty frame', async () => {
+  const nativeSetTimeout = window.setTimeout
+  const longTimers: {
+    hasPreviewFrame: boolean
+    run: () => void
+  }[] = []
+  let timerID = 0
+  vi.spyOn(window, 'setTimeout').mockImplementation(
+    (callback, delay = 0, ...args) => {
+      if (typeof callback === 'function' && delay > 1_000) {
+        const id = --timerID
+        longTimers.push({
+          hasPreviewFrame: Boolean(document.querySelector('iframe')),
+          run: () => callback(...args),
+        })
+        return id as unknown as ReturnType<typeof window.setTimeout>
+      }
+      return nativeSetTimeout(
+        callback,
+        delay,
+        ...args
+      ) as unknown as ReturnType<typeof window.setTimeout>
+    }
+  )
+  serve(cards, tide)
+  mount()
+  const frame = await screen.findByTitle('Drawing thumbnail')
+  const cover = current().closest('[data-depth="0"]')?.querySelector('img')
+
+  const previewTimeout = longTimers.find((timer) => timer.hasPreviewFrame)
+  if (!previewTimeout) throw new Error('Missing preview timeout')
+  await act(async () => previewTimeout.run())
+
+  expect(screen.getByRole('status')).toHaveTextContent('Preview unavailable')
+  expect(frame).not.toBeInTheDocument()
+  expect(cover).toBeInTheDocument()
+})
+
+it('ignores an old paint and frame load after switching away and back to the same work', async () => {
+  serve(cards, tide)
+  mount()
+  const oldFrame = await screen.findByTitle('Drawing thumbnail')
+  fireEvent.load(oldFrame)
+
+  fireEvent.click(screen.getByRole('button', { name: 'Next artwork' }))
+  await waitFor(() => expect(current()).toHaveAccessibleName(/Orbit/))
+  fireEvent.click(screen.getByRole('button', { name: 'Previous artwork' }))
+  await waitFor(() => expect(current()).toHaveAccessibleName(/Tide/))
+  const currentFrame = await screen.findByTitle('Drawing thumbnail')
+  expect(currentFrame).not.toBe(oldFrame)
+
+  fireEvent.load(oldFrame)
+  await act(() => new Promise((resolve) => window.setTimeout(resolve, 30)))
+  expect(previewLayer(currentFrame)).toHaveClass('opacity-0')
+
+  fireEvent.load(currentFrame)
+  await waitFor(() =>
+    expect(previewLayer(currentFrame)).toHaveClass('opacity-100')
+  )
+  expect(document.querySelectorAll('iframe')).toHaveLength(1)
 })
 
 it.each([5, 6, 7, 10])(
@@ -344,7 +551,8 @@ it('staggers an entrance from the centre after the track becomes ready in full m
   expect(track).toHaveAttribute('data-entering')
   expect(
     slides.map((slide) => slide.style.getPropertyValue('--enter-delay'))
-  ).toEqual(['70ms', '0ms', '70ms'])
+  ).toEqual(['30ms', '0ms', '30ms'])
+  expect(css.textContent).toContain('featured-cover-enter 200ms')
 })
 
 it('skips the entrance animation when the reader prefers reduced motion', async () => {
@@ -512,6 +720,38 @@ it('keeps the current ID after reordering and uses the new default only when tha
   expect(screen.getByRole('button', { name: 'Next artwork' })).toBeDisabled()
 })
 
+it('keeps the selected card and its preview when the bearer token rotates in the same login', async () => {
+  const { get } = serve()
+  mount()
+  await screen.findByTitle('Drawing thumbnail')
+  fireEvent.click(screen.getByRole('button', { name: 'Next artwork' }))
+  await waitFor(() => expect(current()).toHaveAccessibleName(/Orbit/))
+  const preview = await screen.findByTitle('Drawing thumbnail')
+  const contentRequests = get.mock.calls.filter(([path]) =>
+    path.endsWith('/content')
+  ).length
+  const auth = useAuthStore.getState().auth
+  const user = auth.user
+  const session = auth.session
+  if (!user || !session) throw new Error('Missing test session')
+
+  act(() =>
+    auth.setBundle({
+      access_token: 'renewed-access-token',
+      access_expires_at: 9999999999,
+      token_type: 'Bearer',
+      user,
+      session: { ...session },
+    })
+  )
+
+  expect(current()).toHaveAccessibleName(/Orbit/)
+  expect(preview).toBeInTheDocument()
+  expect(
+    get.mock.calls.filter(([path]) => path.endsWith('/content'))
+  ).toHaveLength(contentRequests)
+})
+
 it('preserves the current snap across a refresh from a short row to a full deck', async () => {
   const { list } = serve()
   mount()
@@ -671,6 +911,11 @@ it('waits for a fresh authorization on Enter and keeps working at viewport size 
   const { get } = serve()
   mount()
   await screen.findByTitle('Drawing thumbnail')
+  await waitFor(() =>
+    expect(
+      get.mock.calls.filter(([path]) => path.endsWith('/cover'))
+    ).toHaveLength(3)
+  )
   let release!: (value: ReturnType<typeof success>) => void
   get.mockReturnValueOnce(
     new Promise((resolve) => {
@@ -711,6 +956,11 @@ it('shows a host-owned unavailable notice without replaying cached content when 
   const { get } = serve()
   mount()
   await screen.findByTitle('Drawing thumbnail')
+  await waitFor(() =>
+    expect(
+      get.mock.calls.filter(([path]) => path.endsWith('/cover'))
+    ).toHaveLength(3)
+  )
   get.mockRejectedValueOnce({ response: { status: 404 } })
   fireEvent.click(current())
   const popup = await screen.findByRole('dialog')

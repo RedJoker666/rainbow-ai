@@ -19,6 +19,8 @@ For commercial licensing, please contact support@quantumnous.com
 import { AxiosError, type AxiosAdapter } from 'axios'
 import { afterEach, expect, it, vi } from 'vitest'
 
+import { getFeaturedCover } from '@/features/model-detection/featured-api'
+
 import { api, getNotice } from '../api'
 
 const originalAdapter = api.defaults.adapter
@@ -75,4 +77,29 @@ it('public notices keep their existing ETag revalidation policy', async () => {
   api.defaults.adapter = adapter
   await getNotice()
   expect(adapter.mock.calls[0][0].headers.get('Cache-Control')).toBeNull()
+})
+
+it('allows browser revalidation only for featured covers', async () => {
+  const png =
+    'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII='
+  const cover = new Blob(
+    [Uint8Array.from(atob(png), (character) => character.charCodeAt(0))],
+    { type: 'image/png' }
+  )
+  const adapter = vi.fn<AxiosAdapter>(async (config) => ({
+    data: config.url?.endsWith('/cover') ? cover : { success: true },
+    status: 200,
+    statusText: 'OK',
+    headers: {},
+    config,
+  }))
+  api.defaults.adapter = adapter
+
+  await getFeaturedCover('a'.repeat(32), new AbortController().signal)
+  expect(adapter.mock.calls[0][0].headers.get('Cache-Control')).toBeNull()
+
+  await api.get('/api/user/self')
+  expect(adapter.mock.calls[1][0].headers.get('Cache-Control')).toBe(
+    'no-cache, no-store'
+  )
 })

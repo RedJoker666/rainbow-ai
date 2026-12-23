@@ -2,6 +2,7 @@ package controller
 
 import (
 	"bytes"
+	"context"
 	"encoding/base64"
 	"errors"
 	"io"
@@ -82,6 +83,15 @@ func listFeaturedGallery(c *gin.Context, manage bool) {
 	if !ok {
 		return
 	}
+	if !manage {
+		cards, defaultID, err := listFeaturedCards(c.Request.Context())
+		if err != nil {
+			featuredError(c, err)
+			return
+		}
+		common.ApiSuccess(c, gin.H{"items": cards, "default_id": defaultID})
+		return
+	}
 	items, defaultID, revision, err := model.ListFeaturedArtworks(c.Request.Context(), manage)
 	if err != nil {
 		featuredError(c, err)
@@ -104,6 +114,46 @@ func listFeaturedGallery(c *gin.Context, manage bool) {
 	common.ApiSuccess(c, gin.H{"items": cards, "default_id": defaultID})
 }
 
+func listFeaturedCards(ctx context.Context) ([]featuredCard, string, error) {
+	if featuredCacheAvailable() {
+		revision, err := model.FeaturedGalleryRevision(ctx)
+		if err != nil {
+			return nil, "", err
+		}
+		cards, defaultID, hit, writable := readFeaturedListCache(ctx, revision)
+		if hit {
+			return cards, defaultID, nil
+		}
+		items, defaultID, actualRevision, err := model.ListFeaturedArtworks(ctx, false)
+		if err != nil {
+			return nil, "", err
+		}
+		cards = make([]featuredCard, 0, len(items))
+		for _, item := range items {
+			cards = append(cards, featuredCard{
+				ID: item.ID, Model: item.TargetModel, Group: item.TargetGroup,
+				Title: item.Title, Format: item.Format, HasCover: item.HasCover,
+			})
+		}
+		if writable {
+			storeFeaturedListCache(ctx, cards, defaultID, actualRevision)
+		}
+		return cards, defaultID, nil
+	}
+	items, defaultID, _, err := model.ListFeaturedArtworks(ctx, false)
+	if err != nil {
+		return nil, "", err
+	}
+	cards := make([]featuredCard, 0, len(items))
+	for _, item := range items {
+		cards = append(cards, featuredCard{
+			ID: item.ID, Model: item.TargetModel, Group: item.TargetGroup,
+			Title: item.Title, Format: item.Format, HasCover: item.HasCover,
+		})
+	}
+	return cards, defaultID, nil
+}
+
 func GetFeaturedArtworkCover(c *gin.Context) {
 	serveFeaturedArtwork(c, true)
 }
@@ -119,6 +169,22 @@ func featuredContent(item model.FeaturedArtwork) string {
 	return base64.StdEncoding.EncodeToString(item.Image)
 }
 
+func featuredMediaETag(id string, cover bool) string {
+	kind := "content"
+	if cover {
+		kind = "cover"
+	}
+	return common.ETagFor("featured:v1:"+kind+":"+id, "published-media-v1")
+}
+
+func setFeaturedCoverCacheHeaders(c *gin.Context, etag string) {
+	c.Writer.Header().Del("Pragma")
+	c.Writer.Header().Del("Expires")
+	c.Header("Cache-Control", "private, no-cache, must-revalidate")
+	c.Header("ETag", etag)
+	c.Header("X-Content-Type-Options", "nosniff")
+}
+
 func serveFeaturedArtwork(c *gin.Context, cover bool) {
 	if _, ok := featuredViewer(c, false); !ok {
 		return
@@ -128,21 +194,54 @@ func serveFeaturedArtwork(c *gin.Context, cover bool) {
 		featuredError(c, model.ErrFeaturedForbidden)
 		return
 	}
-	item, err := model.GetFeaturedArtwork(c.Request.Context(), id, cover)
+	etag := featuredMediaETag(id, cover)
+	ctx := c.Request.Context()
+	if !featuredCacheAvailable() && c.GetHeader("If-None-Match") == "" {
+		media, err := loadFeaturedArtworkMediaFromDatabase(ctx, id, cover)
+		if err != nil {
+			featuredError(c, err)
+			return
+		}
+		if cover {
+			setFeaturedCoverCacheHeaders(c, etag)
+			c.Data(http.StatusOK, "image/png", media.Cover)
+			return
+		}
+		c.Header("ETag", etag)
+		common.ApiSuccess(c, gin.H{"format": media.Format, "content": media.Content})
+		return
+	}
+	visible, err := model.GetFeaturedArtworkVisibility(ctx, id)
+	if err != nil {
+		featuredError(c, err)
+		return
+	}
+	if cover && !visible.HasCover {
+		featuredError(c, model.ErrFeaturedForbidden)
+		return
+	}
+	if common.ETagMatches(c.GetHeader("If-None-Match"), etag) {
+		if cover {
+			setFeaturedCoverCacheHeaders(c, etag)
+		} else {
+			c.Header("ETag", etag)
+		}
+		c.Status(http.StatusNotModified)
+		return
+	}
+	media, err := loadFeaturedArtworkMedia(ctx, id, cover, visible)
 	if err != nil {
 		featuredError(c, err)
 		return
 	}
 	if cover {
-		if len(item.Cover) == 0 {
-			featuredError(c, model.ErrFeaturedForbidden)
-			return
-		}
-		c.Data(http.StatusOK, "image/png", item.Cover)
+		setFeaturedCoverCacheHeaders(c, etag)
+		c.Data(http.StatusOK, "image/png", media.Cover)
 		return
 	}
+	c.Header("ETag", etag)
 	// Never serve an executable artwork as an HTML document on the app origin.
-	common.ApiSuccess(c, gin.H{"format": item.Format, "content": featuredContent(item)})
+	common.ApiSuccess(c, gin.H{"format": media.Format, "content": media.Content})
 }
 
 // Decode only exact, explicitly permitted field names, not GORM objects or

@@ -122,6 +122,17 @@ type FeaturedChange = z.infer<
   typeof publishSchema | typeof updateSchema | typeof layoutSchema
 >
 
+type FeaturedContentCopy = {
+  artwork: FeaturedContent
+  etag: string
+  lastUsed: number
+  scope: number
+}
+
+const contentCopyLifetime = 30_000
+const contentCopyLimit = 3
+const contentCopies = new Map<string, FeaturedContentCopy>()
+
 function validGallery(list: {
   items: (FeaturedItem & { published?: boolean })[]
   default_id: string
@@ -144,6 +155,80 @@ function payload(body: unknown): unknown {
   return parse(envelope, requireServerSuccess(body)).data
 }
 
+function contentCopyKey(scope: number, id: string): string {
+  return `${scope}:${id}`
+}
+
+function pruneContentCopies(scope: number, now: number): void {
+  const currentScope = [...contentCopies.entries()].filter(
+    ([, copy]) => copy.scope === scope
+  )
+  for (const [key, copy] of currentScope) {
+    if (now - copy.lastUsed > contentCopyLifetime) contentCopies.delete(key)
+  }
+  const retained = [...contentCopies.entries()]
+    .filter(([, copy]) => copy.scope === scope)
+    .sort(([, left], [, right]) => left.lastUsed - right.lastUsed)
+  for (const [key] of retained.slice(0, -contentCopyLimit)) {
+    contentCopies.delete(key)
+  }
+}
+
+function readContentCopy(
+  scope: number,
+  id: string,
+  now = Date.now()
+): FeaturedContentCopy | undefined {
+  pruneContentCopies(scope, now)
+  return contentCopies.get(contentCopyKey(scope, id))
+}
+
+function retainContentCopy(
+  scope: number,
+  id: string,
+  artwork: FeaturedContent,
+  etag: string,
+  now = Date.now()
+): void {
+  const key = contentCopyKey(scope, id)
+  contentCopies.delete(key)
+  contentCopies.set(key, { artwork, etag, lastUsed: now, scope })
+  pruneContentCopies(scope, now)
+}
+
+function clearContentCopies(
+  scope?: number,
+  matches: (id: string) => boolean = () => true
+): void {
+  for (const [key, copy] of contentCopies) {
+    if (
+      (scope === undefined || copy.scope === scope) &&
+      matches(key.slice(key.indexOf(':') + 1))
+    ) {
+      contentCopies.delete(key)
+    }
+  }
+}
+
+function responseETag(headers: unknown): string | undefined {
+  let value: unknown
+  if (headers && typeof headers === 'object') {
+    const candidate = headers as {
+      get?: (name: string) => unknown
+      etag?: unknown
+      ETag?: unknown
+    }
+    value =
+      typeof candidate.get === 'function'
+        ? candidate.get('etag')
+        : (candidate.etag ?? candidate.ETag)
+  }
+  if (Array.isArray(value)) value = value[0]
+  if (typeof value !== 'string') return
+  const etag = value.trim()
+  return etag || undefined
+}
+
 // Cache keys and component keys need a shared generation, not a session ID.
 // Renewing a bearer token within the same login must not tear down a viewer.
 let generation = 1
@@ -158,8 +243,15 @@ useAuthStore.subscribe(({ auth }, previous) => {
     generation++
     writes.abort()
     writes = new AbortController()
+    clearContentCopies()
   }
 })
+
+function currentFeaturedScope(admin = false): number {
+  const { auth } = useAuthStore.getState()
+  if (!auth.session?.current || !auth.session.sid || !auth.user?.id) return 0
+  return auth.user.role >= (admin ? ROLE.ADMIN : ROLE.USER) ? generation : 0
+}
 
 export function useFeaturedScope(admin = false): number {
   return useAuthStore(({ auth }) => {
@@ -175,6 +267,15 @@ const queryDefaults = {
   refetchOnWindowFocus: false,
   refetchOnReconnect: false,
   meta: { errorToast: false },
+} as const
+
+// A navigation can finish rendering just after its prefetch resolves. Keep
+// that result long enough for the route's first observer to take it over,
+// without turning the list into a longer-lived page cache.
+const galleryQueryDefaults = {
+  ...queryDefaults,
+  gcTime: 1_000,
+  staleTime: 1_000,
 } as const
 
 // A failed background refetch normally keeps the previous success. After a
@@ -201,6 +302,9 @@ function revoke(
       error: createServerError({ status }),
     })
   }
+  clearContentCopies(scope, (id) =>
+    matches([featured, scope, 'media', id, 'content'])
+  )
 }
 
 function managementQuery(key: QueryKey): boolean {
@@ -216,6 +320,9 @@ function readFeatured<T>(
     try {
       const data = await load(signal)
       signal.throwIfAborted()
+      if (currentFeaturedScope(managementQuery(queryKey)) !== scope) {
+        throw new DOMException('Featured session changed', 'AbortError')
+      }
       return data
     } catch (error) {
       const status = getServerErrorStatus(error)
@@ -242,7 +349,7 @@ export function useFeaturedGallery(active: boolean) {
   const client = useQueryClient()
   const scope = useFeaturedScope()
   const query = useQuery({
-    ...queryDefaults,
+    ...galleryQueryDefaults,
     queryKey: [featured, scope, 'list', 'public'],
     queryFn: readFeatured(active ? scope : 0, async (signal) => {
       const { data } = await api.get(endpoint, {
@@ -275,21 +382,64 @@ export function useFeaturedGallery(active: boolean) {
   return query
 }
 
+export function prefetchFeaturedGallery(
+  client: QueryClient,
+  signal?: AbortSignal
+): Promise<void> | undefined {
+  const scope = currentFeaturedScope()
+  if (!scope || signal?.aborted) return
+  const queryKey = [featured, scope, 'list', 'public']
+  const request = client.prefetchQuery({
+    ...galleryQueryDefaults,
+    queryKey,
+    queryFn: readFeatured(scope, async (requestSignal) => {
+      const { data } = await api.get(endpoint, {
+        signal: requestSignal,
+        disableDuplicate: true,
+      })
+      requestSignal.throwIfAborted()
+      const list = parse(gallerySchema, payload(data))
+      const published = new Set(list.items.map((item) => item.id))
+      revoke(
+        client,
+        scope,
+        404,
+        (key) => key[2] === 'media' && !published.has(String(key[3]))
+      )
+      return list
+    }),
+  })
+  if (signal) {
+    const cancel = () => void client.cancelQueries({ queryKey, exact: true })
+    signal.addEventListener('abort', cancel, { once: true })
+    void request.finally(() => signal.removeEventListener('abort', cancel))
+  }
+  return request
+}
+
 export function useFeaturedCover(id: string, enabled: boolean) {
   const scope = useFeaturedScope()
   const active = enabled && idSchema.safeParse(id).success ? scope : 0
   return useQuery({
     ...queryDefaults,
     queryKey: [featured, active, 'media', active ? id : '', 'cover'],
-    queryFn: readFeatured(active, async (signal) => {
-      const { data } = await api.get(`${endpoint}/${id}/cover`, {
-        signal,
-        responseType: 'blob',
-        disableDuplicate: true,
-      })
-      return parse(coverSchema, data)
-    }),
+    queryFn: readFeatured(active, (signal) => getFeaturedCover(id, signal)),
   })
+}
+
+export async function getFeaturedCover(
+  id: string,
+  signal: AbortSignal
+): Promise<Blob> {
+  const { data } = await api.get(`${endpoint}/${id}/cover`, {
+    signal,
+    responseType: 'blob',
+    disableDuplicate: true,
+    // Let the browser retain the eligible cover and ask this endpoint's
+    // session-aware, visibility-checking handler before reusing it.
+    headers: { 'Cache-Control': null },
+  })
+  return parse(coverSchema, data)
 }
 
 export function useFeaturedContent(id: string, enabled: boolean) {
@@ -298,15 +448,55 @@ export function useFeaturedContent(id: string, enabled: boolean) {
   return useQuery({
     ...queryDefaults,
     queryKey: [featured, active, 'media', active ? id : '', 'content'],
-    queryFn: readFeatured(active, async (signal) => {
-      const { data } = await api.get(`${endpoint}/${id}/content`, {
-        signal,
-        disableDuplicate: true,
-      })
-      return parse(contentSchema, payload(data))
-    }),
+    queryFn: readFeatured(active, (signal) =>
+      getFeaturedContent(id, active, signal)
+    ),
     refetchOnMount: 'always',
   })
+}
+
+async function getFeaturedContent(
+  id: string,
+  scope: number,
+  signal: AbortSignal
+): Promise<FeaturedContent> {
+  const copy = readContentCopy(scope, id)
+  const request = (etag?: string) =>
+    api.get(`${endpoint}/${id}/content`, {
+      signal,
+      disableDuplicate: true,
+      headers: etag ? { 'If-None-Match': etag } : undefined,
+      validateStatus: (status) =>
+        status === 304 || (status >= 200 && status < 300),
+    })
+  let response = await request(copy?.etag)
+  if (response.status === 304) {
+    const paired = readContentCopy(scope, id)
+    const responseTag = responseETag(response.headers)
+    if (
+      copy &&
+      paired?.etag === copy.etag &&
+      (!responseTag || responseTag === copy.etag)
+    ) {
+      retainContentCopy(scope, id, paired.artwork, paired.etag)
+      signal.throwIfAborted()
+      if (currentFeaturedScope() === scope) return paired.artwork
+    }
+    // A 304 without its retained body cannot restore a representation. Ask
+    // once for an unconditional response and never loop on repeated 304s.
+    response = await request()
+    if (response.status === 304) throw createServerError(null)
+  }
+
+  const artwork = parse(contentSchema, payload(response.data))
+  const etag = responseETag(response.headers)
+  signal.throwIfAborted()
+  if (currentFeaturedScope() !== scope) {
+    throw new DOMException('Featured session changed', 'AbortError')
+  }
+  if (etag) retainContentCopy(scope, id, artwork, etag)
+  else clearContentCopies(scope, (cachedID) => cachedID === id)
+  return artwork
 }
 
 export function useManagedFeaturedGallery(enabled: boolean) {
