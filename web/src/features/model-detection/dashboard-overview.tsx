@@ -1,37 +1,81 @@
-import { useInfiniteQuery } from '@tanstack/react-query'
-import { Fingerprint, ImageIcon, Maximize2 } from 'lucide-react'
+import { useInfiniteQuery, useQuery } from '@tanstack/react-query'
+import { ChevronDown, Fingerprint, ImageIcon } from 'lucide-react'
+import { useEffect, useMemo, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 
-import { Dialog } from '@/components/dialog'
 import { EmptyState } from '@/components/empty-state'
-import { dotColorMap, StatusBadge } from '@/components/status-badge'
+import { ErrorState } from '@/components/error-state'
+import { LoadingState } from '@/components/loading-state'
+import { dotColorMap } from '@/components/status-badge'
+import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Card } from '@/components/ui/card'
+import {
+  Collapsible,
+  CollapsibleContent,
+  CollapsibleTrigger,
+} from '@/components/ui/collapsible'
+import {
+  HoverCard,
+  HoverCardContent,
+  HoverCardTrigger,
+} from '@/components/ui/hover-card'
+import { Progress } from '@/components/ui/progress'
 import { toIntlLocale } from '@/i18n/languages'
 import { formatNumber } from '@/lib/format'
 import { cn } from '@/lib/utils'
 
+import { summarizeDetectionReport } from './detection-summary'
+import { extractDrawingMarkup } from './drawing-markup'
+import { DrawingPreview } from './drawing-preview'
+import { FeaturedGallery } from './featured-gallery'
 import {
+  getDetectionDetail,
   getDetectionOverview,
   historyKey,
-  useDrawingPresets,
   type DetectionFilters,
   type DetectionOverview,
   type DetectionRound,
 } from './history-api'
+import { ArtworkImage } from './history-detail'
 import {
   drawingPresetTitle,
-  drawingReviewEntries,
   executionLabel,
+  failureLabel,
   resultLabel,
   roundTime,
   roundTone,
 } from './history-presentation'
-import { RoundThumbnail } from './history-detail'
 
 export type OpenDetectionDetail = (id: string, trigger?: HTMLElement) => void
 
+type StatusCountTone = 'success' | 'danger' | 'info' | 'neutral' | 'warning'
+
+function statusCountTone(rounds: DetectionRound[]): StatusCountTone {
+  const total = rounds.length
+  const success = rounds.filter(
+    (round) => roundTone(round) === 'success'
+  ).length
+  if (total === 0) return 'neutral'
+  if (success === total) return 'success'
+  if (success > 0) return 'warning'
+  const tones = rounds.map(roundTone)
+  if (tones.every((tone) => tone === 'danger')) return 'danger'
+  if (tones.every((tone) => tone === 'info')) return 'info'
+  if (tones.every((tone) => tone === 'neutral')) return 'neutral'
+  return 'warning'
+}
+
+const statusCountToneClass: Record<StatusCountTone, string> = {
+  success: 'border-success/30 bg-success/10 text-success',
+  danger: 'border-destructive/30 bg-destructive/10 text-destructive',
+  info: 'border-info/30 bg-info/10 text-info',
+  neutral: 'bg-muted text-muted-foreground',
+  warning: 'border-warning/40 bg-warning/10 text-warning',
+}
+
 export function DashboardOverview(props: {
+  active: boolean
   filters: DetectionFilters
   onFilters: (value: DetectionFilters) => void
   onStart: () => void
@@ -39,6 +83,8 @@ export function DashboardOverview(props: {
 }) {
   const { t, i18n } = useTranslation()
   const locale = toIntlLocale(i18n.resolvedLanguage || i18n.language)
+  const [expanded, setExpanded] = useState<Set<string>>(() => new Set())
+  const [activeId, setActiveId] = useState<string | null>(null)
   const query = useInfiniteQuery({
     queryKey: [...historyKey, 'overview', props.filters],
     queryFn: ({ pageParam, signal }) =>
@@ -48,252 +94,266 @@ export function DashboardOverview(props: {
     placeholderData: (previous) => previous,
     refetchInterval: 30_000,
   })
-  const items = query.isPlaceholderData
-    ? []
-    : (query.data?.pages.flatMap((page) => page.items) ?? [])
+  const items = useMemo(
+    () =>
+      query.isPlaceholderData
+        ? []
+        : (query.data?.pages.flatMap((page) => page.items) ?? []),
+    [query.isPlaceholderData, query.data]
+  )
   const window = query.data?.pages[0]
-  const groups = window?.groups ?? []
-  const active = groups.find((group) => group.group === props.filters.group)
-  const rankings = (window?.rankings ?? [])
-    .filter(
-      (rank) => !props.filters.group || rank.group === props.filters.group
-    )
-    .sort(
-      (a, b) =>
-        (b.probability ?? -1) - (a.probability ?? -1) ||
-        a.model.localeCompare(b.model, locale)
-    )
-  const modelCount =
-    active?.models ?? groups.reduce((total, group) => total + group.models, 0)
-  const calibrated = rankings.filter((rank) => rank.probability !== null).length
+  const groups = useMemo(() => window?.groups ?? [], [window])
+  const totalModels = groups.reduce((total, group) => total + group.models, 0)
+  const selectedGroup = props.filters.group || undefined
+  const groupOptions = [{ group: undefined, models: totalModels }, ...groups]
   const quantity = (n: number) => formatNumber(n, locale)
-  const percent = new Intl.NumberFormat(locale, {
-    style: 'percent',
-    maximumFractionDigits: 1,
-  })
-  const pollingLabels = {
-    running: t('Polling in progress'),
-    pending: t('Polling queued'),
-    enabled: t('Polling enabled'),
-    disabled: t('Polling disabled'),
+
+  useEffect(() => {
+    if (!props.active) setActiveId(null)
+  }, [props.active])
+
+  useEffect(() => {
+    const onVisibilityChange = () => {
+      if (document.visibilityState === 'hidden') setActiveId(null)
+    }
+    document.addEventListener('visibilitychange', onVisibilityChange)
+    return () =>
+      document.removeEventListener('visibilitychange', onVisibilityChange)
+  }, [])
+
+  useEffect(() => {
+    if (!activeId) return
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') setActiveId(null)
+    }
+    document.addEventListener('keydown', onKeyDown)
+    return () => document.removeEventListener('keydown', onKeyDown)
+  }, [activeId])
+
+  useEffect(() => {
+    if (!activeId) return
+    const present = items.some(
+      (item) =>
+        item.fingerprint.some((round) => round.id === activeId) ||
+        item.drawing.some((round) => round.id === activeId)
+    )
+    if (!present) setActiveId(null)
+  }, [activeId, items])
+
+  const sections = useMemo(() => {
+    const byGroup = new Map<
+      string,
+      { group: string; models?: number; items: DetectionOverview[] }
+    >()
+    for (const item of items) {
+      let section = byGroup.get(item.group)
+      if (!section) {
+        section = { group: item.group, items: [] }
+        byGroup.set(item.group, section)
+      }
+      section.items.push(item)
+    }
+    for (const summary of groups) {
+      const section = byGroup.get(summary.group)
+      if (section) section.models = summary.models
+    }
+    return [...byGroup.values()]
+  }, [items, groups])
+
+  const setPointActive = (id: string, open: boolean) => {
+    setActiveId((current) => {
+      if (open) return id
+      return current === id ? null : current
+    })
   }
+  const openDetail: OpenDetectionDetail = (id, trigger) => {
+    setActiveId(null)
+    props.onDetail(id, trigger)
+  }
+  const toggleExpanded = (key: string, open: boolean) => {
+    setExpanded((current) => {
+      const next = new Set(current)
+      if (open) next.add(key)
+      else next.delete(key)
+      return next
+    })
+  }
+
   return (
-    <div className='grid min-w-0 gap-4'>
-      {window && (
-        <Card className='grid min-w-0 gap-3 p-4'>
-          <div className='flex flex-wrap items-center justify-between gap-3'>
-            <div className='flex flex-wrap items-baseline gap-x-4 gap-y-1'>
-              <h2 className='font-semibold'>
-                {t('Model fingerprint overview')}
-              </h2>
-              <span className='text-muted-foreground text-sm'>
-                {t('Models')} {quantity(modelCount)} ·{' '}
-                {t('Models with calibrated confidence')} {quantity(calibrated)}
-              </span>
-            </div>
-            <div className='flex flex-wrap items-center gap-2 text-sm'>
-              <StatusBadge
-                copyable={false}
-                label={pollingLabels[window.polling]}
-                variant={window.polling === 'disabled' ? 'neutral' : 'success'}
-              />
-              <span className='text-muted-foreground'>
-                {t('Polling interval (minutes)')}{' '}
-                {quantity(window.interval_minutes)}
-              </span>
-              <DrawingPrompts />
-            </div>
-          </div>
+    <div className='@container grid min-w-0 grid-cols-1 gap-4'>
+      <FeaturedGallery active={props.active} />
+      <div className='flex min-w-0 flex-col gap-4 @4xl:flex-row @4xl:items-start'>
+        {window && (
           <nav
             aria-label={t('Model groups')}
-            className='flex min-w-0 gap-1 overflow-x-auto pb-1'
+            className='bg-card ring-foreground/10 flex min-w-0 gap-1 overflow-x-auto rounded-xl p-2 ring-1 @4xl:sticky @4xl:top-1 @4xl:max-h-[75dvh] @4xl:w-52 @4xl:shrink-0 @4xl:flex-col @4xl:overflow-y-auto'
           >
-            <Button
-              type='button'
-              size='sm'
-              variant={props.filters.group ? 'ghost' : 'secondary'}
-              aria-pressed={!props.filters.group}
-              onClick={() => props.onFilters({ group: undefined })}
-            >
-              {t('All model groups')}
-            </Button>
-            {groups.map((group) => (
-              <Button
-                key={group.group}
-                type='button'
-                size='sm'
-                variant={
-                  group.group === props.filters.group ? 'secondary' : 'ghost'
-                }
-                aria-pressed={group.group === props.filters.group}
-                onClick={() => props.onFilters({ group: group.group })}
-              >
-                {group.group}
-              </Button>
-            ))}
-          </nav>
-          {rankings.length > 0 ? (
-            <div className='grid min-w-0 gap-2 sm:grid-cols-2 xl:grid-cols-3'>
-              {rankings.map((rank) => (
+            <h2 className='text-muted-foreground hidden px-2 py-1.5 text-xs font-medium @4xl:block'>
+              {t('Model groups')}
+            </h2>
+            {groupOptions.map(({ group, models }) => {
+              const selected = group === selectedGroup
+              const label = group ?? t('All model groups')
+              const count = quantity(models)
+              return (
                 <Button
-                  key={rank.id}
-                  variant='outline'
-                  className='h-auto min-w-0 items-start justify-between gap-2 px-3 py-2 text-start whitespace-normal'
-                  onClick={(event) =>
-                    props.onDetail(rank.id, event.currentTarget)
-                  }
+                  key={group ?? ''}
+                  type='button'
+                  variant={selected ? 'secondary' : 'ghost'}
+                  aria-pressed={selected}
+                  aria-label={`${label} · ${t('Models')} ${count}`}
+                  className='max-w-full min-w-0 justify-between gap-2 @4xl:h-auto @4xl:py-2 @4xl:whitespace-normal'
+                  onClick={() => props.onFilters({ group })}
                 >
-                  <span className='grid min-w-0 gap-1'>
-                    <span className='text-muted-foreground text-xs break-all'>
-                      {rank.group}
-                    </span>
-                    <span className='font-mono break-all'>{rank.model}</span>
-                    <span className='text-muted-foreground text-xs break-all'>
-                      {t('Top candidate')} · {rank.candidate}
-                    </span>
-                    <span className='text-muted-foreground text-xs'>
-                      {roundTime(rank.created_at, locale)}
-                      {rank.latest_execution &&
-                        rank.latest_execution !== 'completed' &&
-                        rank.latest_at !== undefined && (
-                          <>
-                            {' '}
-                            · {t('Latest fingerprint run')}{' '}
-                            {executionLabel(t, rank.latest_execution)} ·{' '}
-                            {roundTime(rank.latest_at, locale)}
-                          </>
-                        )}
-                    </span>
+                  <span
+                    className='truncate text-start @4xl:wrap-anywhere @4xl:whitespace-normal'
+                    title={label}
+                  >
+                    {label}
                   </span>
-                  {rank.probability === null ? (
-                    <span className='text-muted-foreground text-xs'>
-                      {t('Usable samples')} {quantity(rank.used)}
-                    </span>
-                  ) : (
-                    <span
-                      className='text-primary font-mono text-lg tabular-nums'
-                      title={t('Reference-bank confidence')}
-                    >
-                      {percent.format(rank.probability)}
-                    </span>
-                  )}
+                  <Badge
+                    variant={selected ? 'default' : 'secondary'}
+                    className='tabular-nums'
+                  >
+                    {count}
+                  </Badge>
                 </Button>
+              )
+            })}
+          </nav>
+        )}
+        <div className='grid min-w-0 flex-1 grid-cols-1 gap-4'>
+          {(query.isPending || query.isPlaceholderData) && (
+            <div role='status'>
+              <LoadingState
+                message={t('Loading')}
+                size='sm'
+                className='min-h-24'
+              />
+            </div>
+          )}
+          {query.isError && (
+            <div role='alert'>
+              <ErrorState
+                title={t('Could not load detection history.')}
+                onRetry={
+                  query.isFetchNextPageError
+                    ? undefined
+                    : () => void query.refetch()
+                }
+                className='min-h-0'
+              />
+            </div>
+          )}
+          {query.isSuccess &&
+            !query.isPlaceholderData &&
+            items.length === 0 && (
+              <EmptyState
+                title={t('No detection records')}
+                action={
+                  <Button onClick={props.onStart}>
+                    {t('Open fingerprint detection')}
+                  </Button>
+                }
+              />
+            )}
+          {window && items.length > 0 && (
+            <div className='grid min-w-0 grid-cols-1 gap-4'>
+              <p
+                data-slot='status-legend'
+                className='text-muted-foreground text-xs'
+              >
+                {t('Latest 20 rounds per type')} ·{' '}
+                {t('success count / actual rounds')}
+              </p>
+              {sections.map((section) => (
+                <section
+                  key={section.group}
+                  aria-label={section.group}
+                  data-slot='detection-group'
+                  className='grid min-w-0 grid-cols-1 gap-2'
+                >
+                  <header className='flex min-w-0 items-center gap-2'>
+                    <span
+                      aria-hidden='true'
+                      className='bg-primary h-4 w-0.5 shrink-0 rounded-full'
+                    />
+                    <h2 className='min-w-0 text-sm font-semibold break-all'>
+                      {section.group}
+                    </h2>
+                    {section.models !== undefined && (
+                      <span className='text-muted-foreground ms-auto shrink-0 text-xs tabular-nums'>
+                        {t('Models')} {quantity(section.models)}
+                      </span>
+                    )}
+                  </header>
+                  <div className='grid min-w-0 grid-cols-1 items-start gap-3 @4xl:grid-cols-2'>
+                    {section.items.map((item) => {
+                      const key = JSON.stringify([item.group, item.model])
+                      return (
+                        <TargetCard
+                          key={key}
+                          item={item}
+                          since={window.since}
+                          until={window.until}
+                          expanded={expanded.has(key)}
+                          onExpandedChange={(open) => toggleExpanded(key, open)}
+                          activeId={activeId}
+                          onPointActive={setPointActive}
+                          onDetail={openDetail}
+                        />
+                      )
+                    })}
+                  </div>
+                </section>
               ))}
             </div>
-          ) : (
-            <p className='text-muted-foreground text-sm'>{t('No ranking')}</p>
           )}
-        </Card>
-      )}
-      <div className='grid min-w-0 gap-4'>
-        {(query.isPending || query.isPlaceholderData) && (
-          <p role='status'>{t('Loading')}</p>
-        )}
-        {query.isError && (
-          <p role='alert'>{t('Could not load detection history.')}</p>
-        )}
-        {query.isSuccess && !query.isPlaceholderData && items.length === 0 && (
-          <EmptyState
-            title={t('No detection records')}
-            action={
-              <Button onClick={props.onStart}>
-                {t('Open fingerprint detection')}
-              </Button>
-            }
-          />
-        )}
-        {window &&
-          items.map((item) => (
-            <TargetCard
-              key={JSON.stringify([item.group, item.model])}
-              item={item}
-              since={window.since}
-              until={window.until}
-              onDetail={props.onDetail}
-            />
-          ))}
-        {query.hasNextPage && !query.isPlaceholderData && (
-          <Button
-            variant='outline'
-            disabled={query.isFetchingNextPage}
-            onClick={() => void query.fetchNextPage()}
-          >
-            {t('Load more')}
-          </Button>
-        )}
+          {query.hasNextPage && !query.isPlaceholderData && (
+            <Button
+              variant='outline'
+              disabled={query.isFetchingNextPage}
+              onClick={() => void query.fetchNextPage()}
+            >
+              {t('Load more')}
+            </Button>
+          )}
+        </div>
       </div>
     </div>
   )
 }
 
-function DrawingPrompts() {
+function StatusCountBadge(props: {
+  kind: 'fingerprint' | 'drawing'
+  rounds: DetectionRound[]
+}) {
   const { t } = useTranslation()
-  const presets = useDrawingPresets()
+  const tone = statusCountTone(props.rounds)
+  const total = props.rounds.length
+  const success = props.rounds.filter(
+    (round) => roundTone(round) === 'success'
+  ).length
   return (
-    <Dialog
-      title={t('Drawing prompts')}
-      trigger={
-        <Button type='button' variant='outline' size='sm'>
-          {t('Drawing prompts')}
-        </Button>
+    <Badge
+      variant='outline'
+      data-slot='status-count-badge'
+      data-tone={tone}
+      title={
+        props.kind === 'fingerprint'
+          ? t('Fingerprint detection')
+          : t('Drawing detection')
       }
+      className={cn(
+        'h-5 rounded px-1.5 font-mono text-[11px] tabular-nums',
+        statusCountToneClass[tone]
+      )}
     >
-      <div className='grid max-h-[65vh] gap-4 overflow-y-auto pe-2 text-sm'>
-        <p className='text-muted-foreground'>
-          {t(
-            'Polling runs all day. Each round uses the same drawing prompt for all targets and rotates through the four prompts in order.'
-          )}
-        </p>
-        <p className='text-muted-foreground'>
-          {t(
-            'Each target normally uses three independent fingerprint requests and one drawing request. The enabling admin pays for each round.'
-          )}
-        </p>
-        <p className='text-muted-foreground'>
-          {t(
-            'Each detection type can retry one upstream failure. Budget limits and invalid results are recorded separately. Pausing or running out of quota skips requests that have not started. The next round resumes on schedule.'
-          )}
-        </p>
-        <p className='text-muted-foreground'>
-          {t('Drawing prompts and previews are kept for 30 days.')}
-        </p>
-        {presets.isPending && <p role='status'>{t('Loading')}</p>}
-        {presets.isError && (
-          <p role='alert'>{t('Could not load drawing prompts.')}</p>
-        )}
-        {presets.isSuccess && presets.data.length === 0 && (
-          <p className='text-muted-foreground'>
-            {t('No enabled drawing prompts.')}
-          </p>
-        )}
-        {presets.data?.map((preset) => (
-          <section key={preset.id} className='grid gap-2 border-t pt-3'>
-            <h3 className='font-semibold'>
-              {drawingPresetTitle(
-                t,
-                preset.id,
-                preset.title,
-                preset.custom_review
-              )}{' '}
-              · {t('Version')} {preset.version}
-            </h3>
-            <p className='whitespace-pre-wrap'>{preset.prompt}</p>
-            <ul className='text-muted-foreground list-disc ps-4'>
-              {drawingReviewEntries(t, preset.checks, preset.custom_review).map(
-                (entry) => (
-                  <li
-                    key={entry.key}
-                    className='break-words whitespace-pre-wrap'
-                  >
-                    {entry.label}
-                  </li>
-                )
-              )}
-            </ul>
-          </section>
-        ))}
-      </div>
-    </Dialog>
+      <span aria-hidden='true'>
+        {props.kind === 'fingerprint' ? t('FP') : t('IQ')}
+      </span>
+      {success}/{total}
+    </Badge>
   )
 }
 
@@ -301,162 +361,536 @@ function TargetCard(props: {
   item: DetectionOverview
   since: number
   until: number
+  expanded: boolean
+  onExpandedChange: (open: boolean) => void
+  activeId: string | null
+  onPointActive: (id: string, open: boolean) => void
   onDetail: OpenDetectionDetail
 }) {
   const { t, i18n } = useTranslation()
   const locale = toIntlLocale(i18n.resolvedLanguage || i18n.language)
   const item = props.item
   const format = (count: number) => formatNumber(count, locale)
-  const latestArtwork = item.latest_artwork
-  const showArtworkThumb = Boolean(
-    latestArtwork && (latestArtwork.result === 'html' || latestArtwork.has_artwork)
-  )
   return (
-    <Card className='gap-4 overflow-hidden px-4 py-4 sm:px-5'>
-      <div className='grid gap-4 md:grid-cols-[minmax(0,1fr)_auto] md:items-start'>
-        <div className='grid min-w-0 gap-4'>
-          <header className='flex flex-wrap items-start justify-between gap-3'>
-            <div className='min-w-0'>
-              <p className='text-muted-foreground text-xs break-all'>
-                {item.group}
-              </p>
-              <h2 className='font-mono text-base font-semibold break-all'>
-                {item.model}
-              </h2>
+    <Card className='hover:border-foreground/20 motion-safe:animate-in motion-safe:fade-in-0 motion-safe:slide-in-from-bottom-1 @container/target min-w-0 gap-0 rounded-[14px] border p-3 transition-[border-color,opacity,transform] duration-200 motion-reduce:animate-none motion-reduce:transition-none'>
+      <Collapsible
+        open={props.expanded}
+        onOpenChange={props.onExpandedChange}
+        className='min-w-0'
+      >
+        <div className='flex min-w-0 items-start gap-2'>
+          <div className='flex min-w-0 flex-1 flex-wrap items-center gap-x-2 gap-y-1'>
+            <h3 className='min-w-0 font-mono text-[15px] leading-5 font-semibold break-all'>
+              {item.model}
+            </h3>
+            <div className='flex shrink-0 flex-wrap items-center gap-1'>
+              <StatusCountBadge kind='fingerprint' rounds={item.fingerprint} />
+              <StatusCountBadge kind='drawing' rounds={item.drawing} />
             </div>
-            <div className='flex flex-col items-end gap-2 text-right'>
-              <div className='flex flex-wrap items-center justify-end gap-x-4 gap-y-1 text-xs'>
-                <span
-                  className='text-muted-foreground'
-                  title={`${roundTime(props.since, locale)} – ${roundTime(props.until, locale)}`}
-                >
-                  {t('Last 7 days')} · {t('Total')}: {format(item.stats.total)}
-                </span>
-                <span>
-                  {t('Fingerprint detection')} {format(item.stats.fingerprint)}
-                </span>
-                <span>
-                  {t('Drawing detection')} {format(item.stats.drawing)}
-                </span>
-                <span>
-                  {t('Failed')} {format(item.stats.failed)}
-                </span>
-              </div>
-              {(item.latest_report || item.latest_artwork) && (
-                <div className='flex flex-wrap justify-end gap-1'>
-                  {item.latest_report && (
-                    <AssetButton
-                      round={item.latest_report}
-                      label={t('Latest report')}
-                      onDetail={props.onDetail}
-                    />
-                  )}
-                  {item.latest_artwork && (
-                    <AssetButton
-                      round={item.latest_artwork}
-                      label={t('Latest artwork')}
-                      onDetail={props.onDetail}
-                    />
-                  )}
-                </div>
-              )}
-            </div>
-          </header>
-          <div className='grid gap-3 border-y py-3'>
-            <HistoryLane
-              label={t('Fingerprint detection')}
-              rounds={item.fingerprint}
-              onDetail={props.onDetail}
-            />
-            <HistoryLane
-              label={t('Drawing detection')}
-              rounds={item.drawing}
-              onDetail={props.onDetail}
-            />
-            <p className='text-muted-foreground text-xs'>
-              {t('Latest 48 rounds per type')}
-            </p>
           </div>
-        </div>
-        {showArtworkThumb && latestArtwork && (
-          <aside className='w-full max-w-full md:w-[20rem]'>
-            <div className='relative overflow-hidden rounded-xl border bg-card shadow-sm'>
-              <div className='p-2'>
-                <RoundThumbnail round={latestArtwork} fill />
-              </div>
+          <CollapsibleTrigger
+            aria-label={t('Details')}
+            aria-expanded={props.expanded}
+            render={
               <Button
-                size='sm'
-                className='bg-card text-card-foreground absolute top-3 right-3 shadow-lg ring-1 ring-black/30 hover:bg-card/90'
-                onClick={(event) =>
-                  props.onDetail(latestArtwork.id, event.currentTarget)
-                }
-              >
-                <Maximize2 aria-hidden='true' />
-                {t('Enlarge')}
-              </Button>
+                variant='ghost'
+                size='icon-sm'
+                className='text-muted-foreground hover:text-foreground shrink-0'
+              />
+            }
+          >
+            <ChevronDown
+              aria-hidden='true'
+              className={cn(
+                'size-4 transition-transform duration-200 motion-reduce:transition-none',
+                props.expanded && 'rotate-180'
+              )}
+            />
+          </CollapsibleTrigger>
+        </div>
+        <div className='mt-2 grid min-w-0 grid-cols-1 gap-1'>
+          <HistoryLane
+            label={t('Fingerprint detection')}
+            code={t('FP')}
+            rounds={item.fingerprint}
+            activeId={props.activeId}
+            onPointActive={props.onPointActive}
+            onDetail={props.onDetail}
+          />
+          <HistoryLane
+            label={t('Drawing detection')}
+            code={t('IQ')}
+            rounds={item.drawing}
+            activeId={props.activeId}
+            onPointActive={props.onPointActive}
+            onDetail={props.onDetail}
+          />
+        </div>
+        <CollapsibleContent className='overflow-hidden transition-[height] duration-200 motion-reduce:transition-none'>
+          <div
+            data-slot='target-details'
+            className='mt-3 grid min-w-0 gap-2 border-t pt-2 text-xs'
+          >
+            <p className='text-muted-foreground tabular-nums'>
+              {roundTime(props.since, locale)} –{' '}
+              {roundTime(props.until, locale)}
+            </p>
+            <div className='flex flex-wrap items-center gap-x-4 gap-y-1'>
+              <span className='text-muted-foreground'>
+                {t('Last 7 days')} · {t('Total')}: {format(item.stats.total)}
+              </span>
+              <span>
+                {t('Fingerprint detection')} {format(item.stats.fingerprint)}
+              </span>
+              <span>
+                {t('Drawing detection')} {format(item.stats.drawing)}
+              </span>
+              <span>
+                {t('Failed')} {format(item.stats.failed)}
+              </span>
             </div>
-          </aside>
-        )}
-      </div>
+            {(item.latest_report || item.latest_artwork) && (
+              <div className='flex max-w-full flex-wrap gap-1'>
+                {item.latest_report && (
+                  <AssetButton
+                    round={item.latest_report}
+                    label={t('Latest report')}
+                    onDetail={props.onDetail}
+                  />
+                )}
+                {item.latest_artwork && (
+                  <AssetButton
+                    round={item.latest_artwork}
+                    label={t('Latest artwork')}
+                    onDetail={props.onDetail}
+                  />
+                )}
+              </div>
+            )}
+          </div>
+        </CollapsibleContent>
+      </Collapsible>
     </Card>
   )
 }
 
 function HistoryLane(props: {
   label: string
+  code: string
   rounds: DetectionRound[]
+  activeId: string | null
+  onPointActive: (id: string, open: boolean) => void
+  onDetail: OpenDetectionDetail
+}) {
+  const shown = props.rounds.slice(-20)
+  const slots = Array.from({ length: 20 }, (_, index) => ({
+    key: `status-light-slot-${index}`,
+    round: shown[index] ?? null,
+  }))
+  return (
+    <div
+      className='grid min-w-0 grid-cols-[1.75rem_minmax(0,1fr)] items-center gap-1'
+      role='group'
+      aria-label={props.label}
+    >
+      <span
+        className='text-muted-foreground font-mono text-[11px] leading-none'
+        aria-hidden='true'
+        title={props.label}
+      >
+        {props.code}
+      </span>
+      <div className='-mx-1 -my-1 flex min-w-0 overflow-x-auto px-1 py-1'>
+        <div
+          data-slot='status-light-slots'
+          className='flex w-[216px] shrink-0 gap-1'
+        >
+          {slots.map((slot) =>
+            slot.round ? (
+              <HistoryPoint
+                key={slot.round.id}
+                round={slot.round}
+                active={props.activeId === slot.round.id}
+                onActiveChange={props.onPointActive}
+                onDetail={props.onDetail}
+              />
+            ) : (
+              <span
+                key={slot.key}
+                data-slot='status-light-empty'
+                aria-hidden='true'
+                className='bg-muted-foreground/15 dark:bg-muted-foreground/20 block h-5 w-[7px] shrink-0 rounded-[2px]'
+              />
+            )
+          )}
+        </div>
+      </div>
+    </div>
+  )
+}
+
+function HistoryPoint(props: {
+  round: DetectionRound
+  active: boolean
+  onActiveChange: (id: string, open: boolean) => void
   onDetail: OpenDetectionDetail
 }) {
   const { t, i18n } = useTranslation()
   const locale = toIntlLocale(i18n.resolvedLanguage || i18n.language)
+  const round = props.round
+  const triggerId = `detection-point-${round.id}`
+  const needsDetail =
+    round.kind === 'drawing' ||
+    (round.kind === 'fingerprint' && round.has_report)
+  const detail = useQuery({
+    queryKey: [...historyKey, 'detail', round.id],
+    queryFn: ({ signal }) => getDetectionDetail(round.id, signal),
+    enabled: props.active && needsDetail,
+    retry: false,
+    meta: { errorToast: false },
+  })
+  const summary = summarizeDetectionReport(round, detail.data?.snapshot.report)
+  const label = [
+    roundTime(round.created_at, locale),
+    executionLabel(t, round.execution),
+    resultLabel(t, round),
+    round.kind === 'drawing'
+      ? t('Drawing detection')
+      : t('Fingerprint detection'),
+  ]
+    .filter(Boolean)
+    .join(' · ')
+  const tone = roundTone(round)
   return (
-    <div
-      className='grid min-w-0 gap-1 sm:grid-cols-[9rem_minmax(0,1fr)] sm:items-center'
-      role='group'
-      aria-label={props.label}
+    <HoverCard
+      open={props.active}
+      onOpenChange={(open) => props.onActiveChange(round.id, open)}
+      triggerId={triggerId}
     >
-      <span className='text-muted-foreground text-xs'>{props.label}</span>
-      <div className='max-w-full overflow-x-auto'>
-        <div className='flex w-max gap-0.5 px-1 py-2'>
-          {Array.from(
-            { length: Math.max(0, 48 - props.rounds.length) },
-            (_, index) => (
-              <span
-                key={`empty-${index}`}
-                aria-hidden='true'
-                className='bg-muted block h-6 w-2.5 rounded-sm'
-              />
-            )
-          )}
-          {props.rounds.map((round) => {
-            const label = [
-              roundTime(round.created_at, locale),
-              executionLabel(t, round.execution),
-              resultLabel(t, round),
-            ]
-              .filter(Boolean)
-              .join(' · ')
-            return (
-              <Button
-                key={round.id}
-                variant='ghost'
-                type='button'
-                aria-label={label}
-                title={label}
-                onClick={(event) =>
-                  props.onDetail(round.id, event.currentTarget)
-                }
-                className={cn(
-                  'h-6 w-2.5 min-w-2.5 rounded-sm p-0 hover:brightness-125',
-                  dotColorMap[roundTone(round)],
-                  round.execution === 'running' &&
-                    'relative after:absolute after:inset-0 after:rounded-sm after:bg-info after:opacity-60 after:content-[""] after:animate-ping motion-reduce:after:animate-none'
-                )}
-              />
-            )
-          })}
+      <HoverCardTrigger
+        delay={0}
+        closeDelay={0}
+        render={
+          <Button
+            id={triggerId}
+            data-slot='status-light'
+            data-tone={tone}
+            variant='ghost'
+            type='button'
+            aria-label={label}
+            onClick={(event) => props.onDetail(round.id, event.currentTarget)}
+            onKeyDown={(event) => {
+              if (event.key === 'Escape') props.onActiveChange(round.id, false)
+            }}
+            className={cn(
+              'group relative h-5 w-[7px] min-w-[7px] shrink-0 rounded-[2px] border-0 p-0 shadow-none transition-none',
+              'before:absolute before:-inset-x-0.5 before:-inset-y-1 before:content-[""]',
+              'focus-visible:z-10 focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-0'
+            )}
+          >
+            <span
+              data-slot='status-light-body'
+              className={cn(
+                'block h-full w-full rounded-[2px] transition-transform duration-150 group-hover:-translate-y-0.5 group-focus-visible:-translate-y-0.5 group-hover:brightness-110 motion-reduce:transform-none motion-reduce:transition-none',
+                dotColorMap[tone],
+                tone === 'info' && 'motion-safe:animate-pulse'
+              )}
+            />
+          </Button>
+        }
+      />
+      <HoverCardContent
+        side='top'
+        align='start'
+        className='w-80 max-w-[calc(100vw-2rem)] p-3 text-xs'
+      >
+        <PointSummary
+          round={round}
+          detail={detail}
+          summary={summary}
+          locale={locale}
+        />
+      </HoverCardContent>
+    </HoverCard>
+  )
+}
+
+function PointSummary(props: {
+  round: DetectionRound
+  detail: ReturnType<typeof useQuery>
+  summary: ReturnType<typeof summarizeDetectionReport>
+  locale?: string
+}) {
+  const { t } = useTranslation()
+  const round = props.round
+  const detail = props.detail as {
+    data?: {
+      snapshot: {
+        elapsed_ms?: number
+        preset_title?: string
+        custom_review?: boolean
+        reply?: string
+      }
+    }
+    isPending: boolean
+    isError: boolean
+  }
+  const percent = new Intl.NumberFormat(props.locale, {
+    style: 'percent',
+    minimumFractionDigits: 0,
+    maximumFractionDigits: 0,
+  })
+  const score = new Intl.NumberFormat(props.locale, {
+    minimumFractionDigits: 2,
+    maximumFractionDigits: 2,
+  })
+  const result = resultLabel(t, round)
+  const type =
+    round.kind === 'drawing'
+      ? t('Drawing detection')
+      : t('Fingerprint detection')
+  const snapshot = detail.data?.snapshot
+  const elapsed =
+    snapshot?.elapsed_ms === undefined
+      ? null
+      : `${formatNumber(snapshot.elapsed_ms / 1000, props.locale)} s`
+  return (
+    <>
+      <p className='flex items-center justify-between gap-2'>
+        <span className='text-muted-foreground tabular-nums'>
+          {roundTime(round.created_at, props.locale)}
+        </span>
+        <span className='bg-muted rounded px-1.5 py-0.5 text-[11px]'>
+          {type}
+        </span>
+      </p>
+      <dl className='mt-2 grid grid-cols-2 gap-x-3 gap-y-1.5'>
+        <div>
+          <dt className='text-muted-foreground'>{t('Detection model')}</dt>
+          <dd className='font-mono break-all'>{round.model}</dd>
         </div>
+        <div>
+          <dt className='text-muted-foreground'>{t('Execution status')}</dt>
+          <dd>{executionLabel(t, round.execution)}</dd>
+        </div>
+        {result && (
+          <div>
+            <dt className='text-muted-foreground'>{t('Detection result')}</dt>
+            <dd>{result}</dd>
+          </div>
+        )}
+        {round.kind === 'fingerprint' && round.has_report && (
+          <FingerprintSummary
+            summary={props.summary}
+            detail={detail}
+            percent={percent}
+            score={score}
+            locale={props.locale}
+          />
+        )}
+      </dl>
+      {round.kind === 'drawing' && (
+        <DrawingPointSummary
+          round={round}
+          detail={detail}
+          snapshot={snapshot}
+          elapsed={elapsed}
+        />
+      )}
+    </>
+  )
+}
+
+function FingerprintSummary(props: {
+  summary: ReturnType<typeof summarizeDetectionReport>
+  detail: { isPending: boolean; isError: boolean }
+  percent: Intl.NumberFormat
+  score: Intl.NumberFormat
+  locale?: string
+}) {
+  const { t } = useTranslation()
+  if (props.detail.isError) {
+    return (
+      <div className='col-span-2' role='alert'>
+        {t('Could not load detection history.')}
       </div>
+    )
+  }
+  if (props.detail.isPending) {
+    return (
+      <div className='text-muted-foreground col-span-2' role='status'>
+        {t('Loading')}
+      </div>
+    )
+  }
+  const summary = props.summary
+  if (!summary) return null
+  return (
+    <>
+      <div>
+        <dt className='text-muted-foreground'>{t('Closed-set probability')}</dt>
+        <dd className='font-mono tabular-nums'>
+          {summary.probability == null
+            ? '—'
+            : props.percent.format(summary.probability)}
+        </dd>
+      </div>
+      <div>
+        <dt className='text-muted-foreground'>{t('Usable samples')}</dt>
+        <dd className='font-mono tabular-nums'>{summary.used} / 3</dd>
+      </div>
+      {summary.candidates.length > 0 && (
+        <div className='col-span-2'>
+          <dt className='text-muted-foreground'>{t('Candidate similarity')}</dt>
+          <dd>
+            <ol className='mt-1 space-y-1'>
+              {summary.candidates.map((candidate, index) => (
+                <li
+                  key={candidate.model}
+                  data-top-candidate={index === 0 ? 'true' : undefined}
+                  className={cn(
+                    'grid grid-cols-[1rem_minmax(0,1fr)_auto_auto] items-center gap-x-1.5',
+                    index === 0 && 'font-medium'
+                  )}
+                >
+                  <span className='text-muted-foreground font-mono'>
+                    {formatNumber(index + 1, props.locale)}
+                  </span>
+                  <span className='flex min-w-0 items-center gap-1'>
+                    <span className='truncate'>{candidate.name}</span>
+                    {index === 0 && summary.agreement && (
+                      <span
+                        data-slot='detection-agreement'
+                        className='text-success shrink-0 font-medium'
+                      >
+                        {t('Matches the target model')}
+                      </span>
+                    )}
+                  </span>
+                  <span className='font-mono tabular-nums'>
+                    {candidate.score == null
+                      ? '—'
+                      : props.score.format(candidate.score)}
+                  </span>
+                  <span className='font-mono tabular-nums'>
+                    {candidate.probability == null
+                      ? '—'
+                      : props.percent.format(candidate.probability)}
+                  </span>
+                  {candidate.similarity !== null && (
+                    <Progress
+                      aria-hidden='true'
+                      data-slot='candidate-similarity'
+                      value={candidate.similarity * 100}
+                      className={cn(
+                        'col-span-4 h-1 min-w-0',
+                        index === 0
+                          ? '[&_[data-slot=progress-indicator]]:bg-success'
+                          : '[&_[data-slot=progress-indicator]]:bg-muted-foreground/30'
+                      )}
+                    />
+                  )}
+                </li>
+              ))}
+            </ol>
+          </dd>
+        </div>
+      )}
+      {summary.evidenceInsufficient && (
+        <p className='text-muted-foreground col-span-2'>
+          {t('Insufficient evidence')}
+        </p>
+      )}
+    </>
+  )
+}
+
+function DrawingPointSummary(props: {
+  round: DetectionRound
+  detail: { isPending: boolean; isError: boolean }
+  snapshot:
+    | {
+        elapsed_ms?: number
+        preset_title?: string
+        custom_review?: boolean
+        reply?: string
+      }
+    | undefined
+  elapsed: string | null
+}) {
+  const { t } = useTranslation()
+  const round = props.round
+  const isHtml = round.result === 'html'
+  const failed = round.execution === 'failed' || round.failure != null
+  if (failed) {
+    return (
+      <div className='mt-2 grid gap-1'>
+        <p>{failureLabel(t, round.failure ?? '')}</p>
+        {props.elapsed && (
+          <p className='text-muted-foreground'>
+            {t('Elapsed time')} · {props.elapsed}
+          </p>
+        )}
+        {props.detail.isError && (
+          <p role='alert'>{t('Could not load detection history.')}</p>
+        )}
+      </div>
+    )
+  }
+  if (round.execution !== 'completed' || (!round.has_artwork && !isHtml)) {
+    return null
+  }
+  if (props.detail.isError) {
+    return (
+      <p className='mt-2' role='alert'>
+        {t('Could not load the artwork preview.')}
+      </p>
+    )
+  }
+  if (isHtml && props.detail.isPending) {
+    return (
+      <div
+        role='status'
+        className='bg-muted mt-2 aspect-video w-full animate-pulse rounded-[6px]'
+      />
+    )
+  }
+  if (isHtml && !props.snapshot?.reply) {
+    return (
+      <p className='text-muted-foreground mt-2'>{t('No preview available')}</p>
+    )
+  }
+  const title =
+    round.preset_id || props.snapshot?.preset_title
+      ? drawingPresetTitle(
+          t,
+          round.preset_id ?? '',
+          props.snapshot?.preset_title,
+          props.snapshot?.custom_review
+        )
+      : undefined
+  return (
+    <div className='mt-2 grid gap-1'>
+      {title && <p className='text-muted-foreground'>{title}</p>}
+      <div className='relative aspect-video w-full overflow-hidden rounded-[6px] bg-white'>
+        {isHtml ? (
+          <DrawingPreview
+            mode='card'
+            markup={extractDrawingMarkup(props.snapshot?.reply ?? '')}
+            className='size-full rounded-[6px]'
+          />
+        ) : (
+          <ArtworkImage
+            id={round.id}
+            className='h-full w-full object-contain'
+          />
+        )}
+      </div>
+      {props.elapsed && (
+        <p className='text-muted-foreground'>
+          {t('Elapsed time')} · {props.elapsed}
+        </p>
+      )}
     </div>
   )
 }

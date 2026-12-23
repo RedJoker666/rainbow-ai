@@ -104,6 +104,9 @@ func textRequestViaResponses(c *gin.Context, info *relaycommon.RelayInfo, adapto
 		if err := common.Unmarshal(chatJSON, &overriddenChatReq); err != nil {
 			return nil, types.NewError(err, types.ErrorCodeChannelParamOverrideInvalid, types.ErrOptionWithSkipRetry())
 		}
+		if common.GetContextKeyBool(c, constant.ContextKeyModelDetectionSample) && !validModelDetectionChatSample(c, &overriddenChatReq) {
+			return nil, modelDetectionRejected()
+		}
 		request = &overriddenChatReq
 	}
 
@@ -115,10 +118,19 @@ func textRequestViaResponses(c *gin.Context, info *relaycommon.RelayInfo, adapto
 	if !ok {
 		return nil, types.NewError(fmt.Errorf("expected OpenAI responses request, got %T", result.Value), types.ErrorCodeConvertRequestFailed, types.ErrOptionWithSkipRetry())
 	}
+	if common.GetContextKeyBool(c, constant.ContextKeyModelDetectionSample) &&
+		(responsesReq.Model != common.GetContextKeyString(c, constant.ContextKeyModelDetectionTarget) ||
+			responsesReq.Stream == nil || !*responsesReq.Stream ||
+			responsesReq.MaxOutputTokens == nil || *responsesReq.MaxOutputTokens == 0 ||
+			*responsesReq.MaxOutputTokens > ModelDetectionTokenBudget(true)) {
+		return nil, modelDetectionRejected()
+	}
 	return relayResponsesRequest(c, info, adaptor, responsesReq, outboundApplied)
 }
 
 func relayResponsesRequest(c *gin.Context, info *relaycommon.RelayInfo, adaptor channel.Adaptor, responsesReq *dto.OpenAIResponsesRequest, outboundApplied bool) (*dto.Usage, *types.NewAPIError) {
+	diagnostics, _ := common.GetContextKeyType[*relaycommon.ModelDetectionDiagnostics](c, constant.ContextKeyModelDetectionDiagnostics)
+	detection := common.GetContextKeyBool(c, constant.ContextKeyModelDetectionSample)
 	savedRelayMode := info.RelayMode
 	savedRequestURLPath := info.RequestURLPath
 	defer func() {
@@ -171,27 +183,47 @@ func relayResponsesRequest(c *gin.Context, info *relaycommon.RelayInfo, adaptor 
 	var httpResp *http.Response
 	resp, err := adaptor.DoRequest(c, info, requestBody)
 	if err != nil {
+		if diagnostics != nil {
+			diagnostics.Stage = relaycommon.ModelDetectionStageRequestTransport
+		}
 		return nil, types.NewOpenAIError(err, types.ErrorCodeDoRequestFailed, http.StatusInternalServerError)
 	}
 	if resp == nil {
+		if diagnostics != nil {
+			diagnostics.Stage = relaycommon.ModelDetectionStageRequestTransport
+		}
 		return nil, types.NewOpenAIError(nil, types.ErrorCodeBadResponse, http.StatusInternalServerError)
 	}
 
 	statusCodeMappingStr := c.GetString("status_code_mapping")
 
 	httpResp = resp.(*http.Response)
+	if diagnostics != nil {
+		diagnostics.UpstreamStatus = httpResp.StatusCode
+	}
 	clientStream := info.IsStream
 	upstreamStream := isResponsesEventStreamContentType(httpResp.Header.Get("Content-Type"))
 	info.IsStream = clientStream || upstreamStream
 	if httpResp.StatusCode != http.StatusOK {
-		newApiErr := service.RelayErrorHandler(c.Request.Context(), httpResp, false)
+		if diagnostics != nil {
+			diagnostics.Stage = relaycommon.ModelDetectionStageUpstreamStatus
+		}
+		newApiErr := service.RelayErrorHandler(c.Request.Context(), httpResp, false, detection)
 		service.ResetStatusCode(newApiErr, statusCodeMappingStr)
 		return nil, newApiErr
+	}
+	if detection && upstreamStream != common.GetContextKeyBool(c, constant.ContextKeyModelDetectionStream) {
+		if diagnostics != nil {
+			diagnostics.Stage = relaycommon.ModelDetectionStageReplyValidation
+		}
+		service.CloseResponseBodyGracefully(httpResp)
+		return nil, types.NewErrorWithStatusCode(fmt.Errorf("unexpected detection response format"), types.ErrorCodeBadResponseBody, http.StatusBadGateway)
 	}
 
 	if upstreamStream && clientStream {
 		usage, newApiErr := openaichannel.OaiResponsesToChatStreamHandler(c, info, httpResp)
 		if newApiErr != nil {
+			recordModelDetectionResponseError(diagnostics, newApiErr)
 			service.ResetStatusCode(newApiErr, statusCodeMappingStr)
 			return nil, newApiErr
 		}
@@ -201,6 +233,7 @@ func relayResponsesRequest(c *gin.Context, info *relaycommon.RelayInfo, adaptor 
 		info.IsStream = false
 		usage, newApiErr := openaichannel.OaiResponsesToChatBufferedStreamHandler(c, info, httpResp)
 		if newApiErr != nil {
+			recordModelDetectionResponseError(diagnostics, newApiErr)
 			service.ResetStatusCode(newApiErr, statusCodeMappingStr)
 			return nil, newApiErr
 		}
@@ -209,10 +242,23 @@ func relayResponsesRequest(c *gin.Context, info *relaycommon.RelayInfo, adaptor 
 
 	usage, newApiErr := openaichannel.OaiResponsesToChatHandler(c, info, httpResp)
 	if newApiErr != nil {
+		recordModelDetectionResponseError(diagnostics, newApiErr)
 		service.ResetStatusCode(newApiErr, statusCodeMappingStr)
 		return nil, newApiErr
 	}
 	return usage, nil
+}
+
+func recordModelDetectionResponseError(diagnostics *relaycommon.ModelDetectionDiagnostics, newApiErr *types.NewAPIError) {
+	if diagnostics == nil || newApiErr == nil {
+		return
+	}
+	switch newApiErr.GetErrorCode() {
+	case types.ErrorCodeReadResponseBodyFailed:
+		diagnostics.Stage = relaycommon.ModelDetectionStageResponseRead
+	case types.ErrorCodeBadResponseBody:
+		diagnostics.Stage = relaycommon.ModelDetectionStageReplyValidation
+	}
 }
 
 func isResponsesEventStreamContentType(contentType string) bool {

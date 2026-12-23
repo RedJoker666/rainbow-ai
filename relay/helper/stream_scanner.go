@@ -165,6 +165,13 @@ func StreamScannerHandler(c *gin.Context, resp *http.Response, info *relaycommon
 	if detection {
 		scanLimit = 128 << 10
 		streamBody = io.LimitReader(streamBody, 2<<20)
+		if common.GetContextKeyBool(c, constant.ContextKeyModelDetectionResponses) {
+			// Responses event streams carry much more envelope per token than
+			// Chat Completions chunks. The chat-era cap cuts a normal drawing
+			// stream in the middle of an event.
+			scanLimit = 4 << 20
+			streamBody = io.LimitReader(resp.Body, 64<<20)
+		}
 	}
 	var (
 		stopChan    = make(chan bool, 3) // 增加缓冲区避免阻塞

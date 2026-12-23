@@ -24,6 +24,7 @@ import { useTranslation } from 'react-i18next'
 
 import { LanguageSwitcher } from '@/components/language-switcher'
 import { HeaderLogo } from '@/components/layout/components/header-logo'
+import { ThemeSwitch } from '@/components/theme-switch'
 import { Button } from '@/components/ui/button'
 import { Skeleton } from '@/components/ui/skeleton'
 import { useMediaQuery } from '@/hooks/use-media-query'
@@ -67,7 +68,7 @@ export function SignIn() {
     <div
       data-scene={scene}
       data-paused={isPaused}
-      className='sign-in-page dark relative isolate flex min-h-svh flex-col overflow-clip text-white'
+      className='sign-in-page text-foreground relative isolate flex min-h-svh flex-col overflow-clip'
     >
       <header className='relative z-10 flex items-center justify-between gap-3 px-5 py-4 sm:px-10 sm:py-7 lg:px-[4%]'>
         <Link
@@ -83,7 +84,7 @@ export function SignIn() {
             </span>
           )}
         </Link>
-        <div className='flex shrink-0 items-center gap-1.5 text-zinc-300'>
+        <div className='dark:text-muted-foreground flex shrink-0 items-center gap-1.5'>
           <Button
             type='button'
             variant='ghost'
@@ -94,6 +95,7 @@ export function SignIn() {
           >
             <HugeiconsIcon icon={isPaused ? PlayIcon : PauseIcon} aria-hidden />
           </Button>
+          <ThemeSwitch />
           <LanguageSwitcher />
         </div>
       </header>

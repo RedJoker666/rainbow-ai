@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"net/url"
 	"slices"
 	"sort"
 	"strconv"
@@ -46,6 +47,43 @@ func isPositiveOptionValue(value string) bool {
 	}
 	floatValue, err := strconv.ParseFloat(strings.TrimSpace(value), 64)
 	return err == nil && floatValue > 0
+}
+
+func isValidQQGroupShareLink(value string) bool {
+	if value == "" {
+		return true
+	}
+	if strings.TrimSpace(value) != value {
+		return false
+	}
+	parsed, err := url.Parse(value)
+	if err != nil || parsed.Opaque != "" || parsed.User != nil {
+		return false
+	}
+	if !strings.EqualFold(parsed.Scheme, "https") {
+		return false
+	}
+	if parsed.Port() != "" && parsed.Port() != "443" {
+		return false
+	}
+	path := parsed.EscapedPath()
+	if strings.EqualFold(parsed.Hostname(), "qun.qq.com") {
+		return path == "/universal-share/share"
+	}
+	if !strings.EqualFold(parsed.Hostname(), "qm.qq.com") {
+		return false
+	}
+	code, ok := strings.CutPrefix(path, "/q/")
+	if !ok || code == "" {
+		return false
+	}
+	for i := 0; i < len(code); i++ {
+		c := code[i]
+		if (c < '0' || c > '9') && (c < 'a' || c > 'z') && (c < 'A' || c > 'Z') {
+			return false
+		}
+	}
+	return true
 }
 
 func collectModelNamesFromOptionValue(raw string, modelNames map[string]struct{}) {
@@ -230,6 +268,10 @@ func UpdateOption(c *gin.Context) {
 			common.ApiError(c, err)
 			return
 		}
+	}
+	if option.Key == "general_setting.qq_group_share_url" && !isValidQQGroupShareLink(option.Value.(string)) {
+		common.ApiErrorT(c, "QQ group share link must be an HTTPS qm.qq.com/q/... or qun.qq.com/universal-share/share URL")
+		return
 	}
 	switch option.Key {
 	case "GitHubOAuthEnabled":

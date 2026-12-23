@@ -1,5 +1,5 @@
 import { useQuery } from '@tanstack/react-query'
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 
 import { StatusBadge } from '@/components/status-badge'
@@ -14,6 +14,8 @@ import { toIntlLocale } from '@/i18n/languages'
 import { formatNumber } from '@/lib/format'
 import { cn } from '@/lib/utils'
 
+import { extractDrawingMarkup } from './drawing-markup'
+import { DrawingPreview } from './drawing-preview'
 import {
   getDetectionArtwork,
   getDetectionDetail,
@@ -31,7 +33,11 @@ import {
 } from './history-presentation'
 import { Report } from './report'
 
-export function ArtworkImage(props: { id: string; thumbnail?: boolean }) {
+export function ArtworkImage(props: {
+  id: string
+  thumbnail?: boolean
+  className?: string
+}) {
   const { t } = useTranslation()
   const query = useQuery({
     queryKey: [...historyKey, 'artwork', props.id],
@@ -71,98 +77,16 @@ export function ArtworkImage(props: { id: string; thumbnail?: boolean }) {
       className={
         props.thumbnail
           ? 'size-16 rounded object-cover'
-          : 'mx-auto aspect-square w-full max-w-[512px] rounded border object-contain'
+          : (props.className ??
+            'mx-auto aspect-square w-full max-w-[512px] rounded border object-contain')
       }
     />
   )
 }
 
-// Models often wrap the drawing in prose ("save this as …") plus a fenced code
-// block. Preview only the markup, never the surrounding explanation.
-function extractDrawingMarkup(reply: string) {
-  const fenced = reply.match(/```(?:html|svg)?[ \t]*\r?\n?([\s\S]*?)\r?\n?[ \t]*```/i)
-  const candidate = (fenced?.[1] ?? reply).trim()
-  const start = candidate.search(/<!doctype\s+html|<html[\s>]|<svg[\s>]/i)
-  return start > 0 ? candidate.slice(start).trim() : candidate
-}
-
-function createSandboxedDrawingDocument(reply: string, extraCss = '') {
-  const html = extractDrawingMarkup(reply)
-  const policy =
-    '<meta http-equiv="Content-Security-Policy" content="default-src \'none\'; script-src \'unsafe-inline\'; style-src \'unsafe-inline\' data:; img-src data: blob:; font-src data:; media-src data: blob:; connect-src \'none\'; frame-src \'none\'; object-src \'none\'; base-uri \'none\'; form-action \'none\'">'
-  const reset = `<style>html,body{margin:0;padding:0;overflow:hidden}${extraCss}</style>`
-  const head = `${policy}${reset}`
-  if (/<head(?:\s[^>]*)?>/i.test(html)) {
-    return html.replace(/<head(?:\s[^>]*)?>/i, (tag) => `${tag}${head}`)
-  }
-  if (/<html(?:\s[^>]*)?>/i.test(html)) {
-    return html.replace(/<html(?:\s[^>]*)?>/i, (tag) => `${tag}<head>${head}</head>`)
-  }
-  return `<!doctype html><html><head>${head}</head><body>${html}</body></html>`
-}
-
-// The drawing HTML lays itself out against the viewport (vw/vh) and its SVG
-// carries the real scene proportions in `viewBox`. Use that ratio everywhere so
-// the artwork is shown complete, instead of being cropped to a guessed 16:9.
-function drawingViewport(reply: string) {
-  const match = extractDrawingMarkup(reply).match(
-    /viewBox\s*=\s*"[\d.]+\s+[\d.]+\s+([\d.]+)\s+([\d.]+)"/i
-  )
-  if (match) {
-    const width = Number(match[1])
-    const height = Number(match[2])
-    if (width > 0 && height > 0) {
-      // Match the SVG canvas exactly so no letterbox (white) band remains
-      // beside the artwork when the frame is scaled to its container.
-      return { ratio: width / height, width: Math.round(width) }
-    }
-  }
-  return { ratio: 16 / 9, width: 960 }
-}
-
-// Model HTML often lays itself out at a fixed pixel size, so a small live
-// viewport crops it. Render at a stable virtual width and scale the frame down
-// to the measured container, keeping the whole scene visible.
-function useFitWidth() {
-  const [width, setWidth] = useState(0)
-  const ref = useRef<HTMLDivElement | null>(null)
-  useEffect(() => {
-    const element = ref.current
-    if (!element) return
-    setWidth(element.getBoundingClientRect().width)
-    if (typeof ResizeObserver === 'undefined') return
-    const observer = new ResizeObserver((entries) => {
-      setWidth(entries[0]?.contentRect.width ?? 0)
-    })
-    observer.observe(element)
-    return () => observer.disconnect()
-  }, [])
-  return { ref, width }
-}
-
 export function HtmlArtworkPreview(props: { reply: string }) {
-  const { t } = useTranslation()
-  const { ratio, width: virtualWidth } = drawingViewport(props.reply)
-  const { ref, width } = useFitWidth()
-  const baseHeight = Math.round(virtualWidth / ratio)
   return (
-    <div
-      ref={ref}
-      className='relative mx-auto w-full overflow-hidden rounded border bg-white'
-      style={{ aspectRatio: String(ratio) }}
-    >
-      <iframe
-        title={t('Interactive drawing preview')}
-        srcDoc={createSandboxedDrawingDocument(props.reply)}
-        sandbox='allow-scripts'
-        className='absolute left-0 top-0 origin-top-left border-0'
-        style={{
-          width: virtualWidth,
-          height: baseHeight,
-          transform: `scale(${width > 0 ? width / virtualWidth : 1})`,
-        }}
-      />
-    </div>
+    <DrawingPreview mode='history' markup={extractDrawingMarkup(props.reply)} />
   )
 }
 
@@ -177,60 +101,13 @@ export function DrawingThumbnail(props: {
   fill?: boolean
   className?: string
 }) {
-  const { t } = useTranslation()
-  const { ratio, width: virtualWidth } = drawingViewport(props.reply)
-  const baseHeight = Math.round(virtualWidth / ratio)
-  const { ref, width: measured } = useFitWidth()
-  if (props.fill) {
-    return (
-      <div
-        ref={ref}
-        className={cn(
-          'relative w-full overflow-hidden rounded border bg-white',
-          props.className
-        )}
-        style={{ aspectRatio: String(ratio) }}
-      >
-        <iframe
-          title={t('Drawing thumbnail')}
-          srcDoc={createSandboxedDrawingDocument(props.reply)}
-          sandbox='allow-scripts'
-          aria-hidden='true'
-          tabIndex={-1}
-          className='absolute left-0 top-0 origin-top-left border-0'
-          style={{
-            width: virtualWidth,
-            height: baseHeight,
-            transform: `scale(${measured > 0 ? measured / virtualWidth : 1})`,
-          }}
-        />
-      </div>
-    )
-  }
-  const width = props.width ?? 320
-  const height = Math.round(width / ratio)
   return (
-    <div
-      className={cn(
-        'relative overflow-hidden rounded border bg-white',
-        props.className
-      )}
-      style={{ width, height }}
-    >
-      <iframe
-        title={t('Drawing thumbnail')}
-        srcDoc={createSandboxedDrawingDocument(props.reply)}
-        sandbox='allow-scripts'
-        aria-hidden='true'
-        tabIndex={-1}
-        className='pointer-events-none absolute left-0 top-0 origin-top-left border-0'
-        style={{
-          width: virtualWidth,
-          height: baseHeight,
-          transform: `scale(${width / virtualWidth})`,
-        }}
-      />
-    </div>
+    <DrawingPreview
+      mode='thumbnail'
+      markup={extractDrawingMarkup(props.reply)}
+      width={props.fill ? undefined : (props.width ?? 320)}
+      className={props.className}
+    />
   )
 }
 
@@ -389,7 +266,7 @@ export function HistoryDetail(props: {
                   <summary className='cursor-pointer font-medium'>
                     {t('View source')}
                   </summary>
-                  <pre className='mt-2 max-h-96 overflow-auto rounded bg-muted p-3 text-xs break-all whitespace-pre-wrap'>
+                  <pre className='bg-muted mt-2 max-h-96 overflow-auto rounded p-3 text-xs break-all whitespace-pre-wrap'>
                     {detail.snapshot.reply}
                   </pre>
                 </details>

@@ -36,6 +36,15 @@ const roundSchema = z.object({
   preset_version: z.string().optional(),
   has_report: z.boolean(),
   has_artwork: z.boolean(),
+  feature: z
+    .object({
+      eligible: z.boolean(),
+      featured_id: z
+        .string()
+        .regex(/^[0-9a-f]{32}$/)
+        .optional(),
+    })
+    .optional(),
 })
 const overviewStatsSchema = z.object({
   fingerprint: z.number(),
@@ -125,23 +134,6 @@ export function getDetectionOverview(
       groups: z
         .array(
           overviewStatsSchema.extend({ group: z.string(), models: z.number() })
-        )
-        .default([]),
-      polling: z
-        .enum(['disabled', 'enabled', 'pending', 'running'])
-        .default('disabled'),
-      interval_minutes: z.number().default(10),
-      rankings: z
-        .array(
-          detectionTargetSchema.extend({
-            id: roundSchema.shape.id,
-            created_at: z.number(),
-            candidate: z.string(),
-            probability: z.number().min(0).max(1).nullable(),
-            used: z.number(),
-            latest_execution: executionSchema.optional(),
-            latest_at: z.number().optional(),
-          })
         )
         .default([]),
     }),

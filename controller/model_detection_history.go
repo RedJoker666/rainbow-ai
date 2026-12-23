@@ -38,6 +38,7 @@ type detectionRoundBinding struct {
 
 type detectionSnapshot struct {
 	Version      int                      `json:"version"`
+	Source       string                   `json:"source,omitempty"`
 	Binding      *detectionRoundBinding   `json:"binding,omitempty"`
 	Options      *detectionOptions        `json:"options,omitempty"`
 	Samples      []detectionSampleSummary `json:"samples,omitempty"`
@@ -223,19 +224,61 @@ func ListModelDetectionHistory(c *gin.Context) {
 		last := rows[len(rows)-1]
 		next = encodeDetectionCursor(model.ModelDetectionCursor{CreatedAt: last.CreatedAt, ID: last.ID})
 	}
+	if admin && query.Kind == model.DetectionDrawing {
+		items, err := curatedDrawingHistory(ctx, rows, user.Id)
+		if err != nil {
+			detectionHistoryError(c, err)
+			return
+		}
+		common.ApiSuccess(c, gin.H{"items": items, "next": next})
+		return
+	}
 	common.ApiSuccess(c, gin.H{"items": rows, "next": next})
 }
 
-type detectionOverviewRanking struct {
-	ID              string   `json:"id"`
-	Group           string   `json:"group"`
-	Model           string   `json:"model"`
-	CreatedAt       int64    `json:"created_at"`
-	Candidate       string   `json:"candidate"`
-	Probability     *float64 `json:"probability"`
-	Used            int      `json:"used"`
-	LatestExecution string   `json:"latest_execution"`
-	LatestAt        int64    `json:"latest_at"`
+type curatedDrawing struct {
+	model.ModelDetectionSummary
+	Feature struct {
+		Eligible bool   `json:"eligible"`
+		ID       string `json:"featured_id,omitempty"`
+	} `json:"feature"`
+}
+
+func curatedDrawingHistory(ctx context.Context, rows []model.ModelDetectionSummary, actorID int) ([]curatedDrawing, error) {
+	items := make([]curatedDrawing, len(rows))
+	ids := make([]string, 0, len(rows))
+	byID := make(map[string]*curatedDrawing, len(rows))
+	for i, row := range rows {
+		items[i].ModelDetectionSummary = row
+		if row.TargetGroup == model.FeaturedArtworkGroup {
+			ids = append(ids, row.ID)
+			byID[row.ID] = &items[i]
+		}
+	}
+	if len(ids) == 0 {
+		return items, nil
+	}
+	linked, err := model.FeaturedArtworkIDs(ctx, ids)
+	if err != nil {
+		return nil, err
+	}
+	pending := ids[:0]
+	for _, id := range ids {
+		item := byID[id]
+		if item.Feature.ID = linked[id]; item.Feature.ID == "" && item.HasArtwork {
+			pending = append(pending, id)
+		}
+	}
+	rounds, images, err := model.DetectionArtworkSources(ctx, pending)
+	if err != nil {
+		return nil, err
+	}
+	now := time.Now().Unix()
+	for _, round := range rounds {
+		_, err := featuredCandidate(round, images[round.ID], actorID, now)
+		byID[round.ID].Feature.Eligible = err == nil
+	}
+	return items, nil
 }
 
 func GetModelDetectionOverview(c *gin.Context) {
@@ -272,40 +315,14 @@ func GetModelDetectionOverview(c *gin.Context) {
 	}
 	settings := model.CurrentModelDetectionSettings()
 	groups := []model.ModelDetectionOverviewTotals{}
-	rankings := make([]detectionOverviewRanking, 0)
-	polling := "disabled"
 	if query.cursor == "" {
 		groups, err = model.ModelDetectionOverviewTotalsByGroup(ctx, settings.Display, since, now.Unix(), query.OwnerID)
 		if err != nil {
 			detectionHistoryError(c, err)
 			return
 		}
-		snapshots, err := model.LatestModelDetectionReportSnapshots(ctx, settings.Display, query.OwnerID)
-		if err != nil {
-			detectionHistoryError(c, err)
-			return
-		}
-		for _, entry := range snapshots {
-			var snapshot detectionSnapshot
-			if common.UnmarshalJsonStr(entry.Snapshot, &snapshot) != nil || snapshot.Report == nil || len(snapshot.Report.Candidates) == 0 {
-				continue
-			}
-			top := snapshot.Report.Candidates[0]
-			rankings = append(rankings, detectionOverviewRanking{entry.ID, entry.TargetGroup, entry.TargetModel, entry.CreatedAt, top.DisplayName, top.Probability, snapshot.Report.Used, entry.LatestExecution, entry.LatestAt})
-		}
-		if settings.Enabled {
-			polling = "enabled"
-			task, err := model.GetLatestSystemTask(model.SystemTaskTypeModelDetection)
-			if err != nil {
-				detectionHistoryError(c, err)
-				return
-			}
-			if task != nil && (task.Status == model.SystemTaskStatusPending || task.Status == model.SystemTaskStatusRunning) {
-				polling = string(task.Status)
-			}
-		}
 	}
-	common.ApiSuccess(c, gin.H{"items": rows, "next": next, "since": since, "until": now.Unix(), "groups": groups, "rankings": rankings, "polling": polling, "interval_minutes": settings.IntervalMinutes})
+	common.ApiSuccess(c, gin.H{"items": rows, "next": next, "since": since, "until": now.Unix(), "groups": groups})
 }
 
 func GetModelDetectionHistoryDetail(c *gin.Context) {
@@ -341,6 +358,7 @@ func GetModelDetectionHistoryDetail(c *gin.Context) {
 	}
 	snapshot.Replies = nil
 	snapshot.Binding = nil
+	snapshot.Source = ""
 	common.ApiSuccess(c, gin.H{"round": detail.ModelDetectionSummary, "snapshot": snapshot})
 }
 

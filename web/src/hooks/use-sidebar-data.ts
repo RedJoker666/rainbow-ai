@@ -40,7 +40,10 @@ import {
 } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
 
+import { IconQQ } from '@/assets/brand-icons'
 import type { SidebarBadges, SidebarData } from '@/components/layout/types'
+import { useStatus } from '@/hooks/use-status'
+import { isValidQQGroupShareLink } from '@/lib/qq-group-share-link'
 import { ROLE } from '@/lib/roles'
 
 /**
@@ -51,6 +54,8 @@ import { ROLE } from '@/lib/roles'
  */
 export function useSidebarData(badges: SidebarBadges = {}): SidebarData {
   const { t } = useTranslation()
+  const { status } = useStatus()
+  const qqGroupShareURL = status?.qq_group_share_url
 
   return {
     navGroups: [
@@ -134,6 +139,21 @@ export function useSidebarData(badges: SidebarBadges = {}): SidebarData {
           },
         ],
       },
+      ...(qqGroupShareURL && isValidQQGroupShareLink(qqGroupShareURL)
+        ? [
+            {
+              id: 'group',
+              title: t('Group Section'),
+              items: [
+                {
+                  title: t('QQ Group'),
+                  url: '/qq-group',
+                  icon: IconQQ,
+                },
+              ],
+            },
+          ]
+        : []),
       {
         id: 'admin',
         title: t('Admin'),

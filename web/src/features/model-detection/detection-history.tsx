@@ -1,8 +1,11 @@
 import { useInfiniteQuery } from '@tanstack/react-query'
+import { lazy, Suspense } from 'react'
 import { useTranslation } from 'react-i18next'
 
 import { EmptyState } from '@/components/empty-state'
+import { LoadingState } from '@/components/loading-state'
 import { StatusBadge } from '@/components/status-badge'
+import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import {
   Select,
@@ -12,9 +15,11 @@ import {
   SelectValue,
 } from '@/components/ui/select'
 import { Switch } from '@/components/ui/switch'
+import { useDialogState } from '@/hooks/use-dialog'
 import { toIntlLocale } from '@/i18n/languages'
 
 import type { OpenDetectionDetail } from './dashboard-overview'
+import { useFeaturedScope } from './featured-api'
 import {
   getDetectionHistory,
   historyKey,
@@ -31,6 +36,9 @@ import {
   roundTone,
 } from './history-presentation'
 
+const FeaturedManagement = lazy(() => import('./featured-management'))
+const FeaturedPublish = lazy(() => import('./featured-publish'))
+
 export function DetectionHistory(props: {
   kind: DetectionKind
   mine: boolean
@@ -44,9 +52,23 @@ export function DetectionHistory(props: {
   const { t, i18n } = useTranslation()
   const locale = toIntlLocale(i18n.resolvedLanguage || i18n.language)
   const canViewAll = props.canViewAll ?? true
+  const generation = useFeaturedScope(true)
+  const canManage =
+    props.canViewAll === true && props.kind === 'drawing' && generation !== 0
+  const [editor, setEditor, dialog] = useDialogState<{
+    generation: number
+    roundID?: string
+  }>()
   const scope = props.mine || !canViewAll ? 'mine' : 'all'
   const query = useInfiniteQuery({
-    queryKey: [...historyKey, 'list', props.kind, scope, props.preset],
+    queryKey: [
+      ...historyKey,
+      'list',
+      props.kind,
+      scope,
+      props.preset,
+      ...(canManage ? [generation] : []),
+    ],
     queryFn: ({ pageParam, signal }) =>
       getDetectionHistory(props.kind, scope, props.preset, pageParam, signal),
     initialPageParam: '',
@@ -77,6 +99,11 @@ export function DetectionHistory(props: {
       <header className='flex flex-wrap items-center justify-between gap-3'>
         <h2 className='text-base font-semibold'>{t('Detection history')}</h2>
         <div className='flex flex-wrap items-center gap-3'>
+          {canManage && (
+            <Button variant='outline' onClick={() => setEditor({ generation })}>
+              {t('Manage featured artwork')}
+            </Button>
+          )}
           {props.presets && (
             <Select
               value={props.preset || 'all'}
@@ -125,16 +152,13 @@ export function DetectionHistory(props: {
                   {t('Time')}
                 </th>
                 <th scope='col' className='px-3 py-2 text-left font-medium'>
-                  {t('Type')}
-                </th>
-                <th scope='col' className='px-3 py-2 text-left font-medium'>
                   {t('Model')}
                 </th>
                 <th scope='col' className='px-3 py-2 text-left font-medium'>
                   {t('Artwork')}
                 </th>
                 <th scope='col' className='px-3 py-2 text-left font-medium'>
-                  {t('Prompt')}
+                  {t('Drawing prompt')}
                 </th>
                 <th scope='col' className='px-3 py-2 text-left font-medium'>
                   {t('Status')}
@@ -146,21 +170,14 @@ export function DetectionHistory(props: {
               {items.map((round) => {
                 const timestamp = roundTime(round.created_at, locale)
                 const result = resultLabel(t, round)
+                const feature =
+                  canManage && round.kind === 'drawing'
+                    ? round.feature
+                    : undefined
                 return (
                   <tr key={round.id} className='align-middle'>
                     <td className='text-muted-foreground px-3 py-2 whitespace-nowrap'>
                       {timestamp}
-                    </td>
-                    <td className='px-3 py-2'>
-                      <StatusBadge
-                        copyable={false}
-                        variant='neutral'
-                        label={
-                          round.kind === 'drawing'
-                            ? t('Drawing detection')
-                            : t('Fingerprint detection')
-                        }
-                      />
                     </td>
                     <td className='px-3 py-2'>
                       <Button
@@ -180,7 +197,10 @@ export function DetectionHistory(props: {
                       <RoundThumbnail round={round} width={192} />
                     </td>
                     <td className='text-muted-foreground px-3 py-2 text-xs'>
-                      {round.preset_id ? presetLabel(t, round.preset_id) : '—'}
+                      {round.preset_id
+                        ? (promptLabels.get(round.preset_id) ??
+                          presetLabel(t, round.preset_id))
+                        : '—'}
                     </td>
                     <td className='px-3 py-2'>
                       <span className='flex flex-wrap justify-start gap-1'>
@@ -199,6 +219,20 @@ export function DetectionHistory(props: {
                       </span>
                     </td>
                     <td className='px-3 py-2 text-right'>
+                      {feature?.featured_id && (
+                        <Badge variant='secondary'>{t('In collection')}</Badge>
+                      )}
+                      {feature?.eligible && !feature.featured_id && (
+                        <Button
+                          variant='outline'
+                          size='sm'
+                          onClick={() =>
+                            setEditor({ generation, roundID: round.id })
+                          }
+                        >
+                          {t('Set as featured')}
+                        </Button>
+                      )}
                       <Button
                         variant='ghost'
                         size='sm'
@@ -224,6 +258,15 @@ export function DetectionHistory(props: {
         >
           {t('Load more')}
         </Button>
+      )}
+      {canManage && editor?.generation === generation && (
+        <Suspense fallback={<LoadingState inline message={t('Loading')} />}>
+          {editor.roundID ? (
+            <FeaturedPublish roundID={editor.roundID} onClose={dialog.reset} />
+          ) : (
+            <FeaturedManagement onClose={dialog.reset} />
+          )}
+        </Suspense>
       )}
     </section>
   )

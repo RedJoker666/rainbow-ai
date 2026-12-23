@@ -11,6 +11,9 @@ const (
 	DetectionFingerprint = "fingerprint"
 	DetectionDrawing     = "drawing"
 
+	DetectionDrawingManual   = "manual"
+	DetectionDrawingSitePoll = "site_poll"
+
 	DetectionRunning     = "running"
 	DetectionCompleted   = "completed"
 	DetectionFailed      = "failed"
@@ -203,6 +206,37 @@ func GetModelDetectionArtwork(ctx context.Context, id string) ([]byte, error) {
 	var artwork ModelDetectionArtwork
 	err := DB.WithContext(ctx).Where("round_id = ?", id).Take(&artwork).Error
 	return artwork.PNG, err
+}
+
+// DetectionArtworkSources loads a bounded page of private candidates for the
+// curator. Public history projections never include owner IDs or raw snapshots.
+func DetectionArtworkSources(ctx context.Context, ids []string) ([]ModelDetectionRound, map[string][]byte, error) {
+	var rounds []ModelDetectionRound
+	images := make(map[string][]byte)
+	if len(ids) == 0 {
+		return rounds, images, nil
+	}
+	db := DB.WithContext(ctx)
+	if err := db.Where("id IN ? AND kind = ? AND target_group = ? AND execution = ? AND has_artwork = ?",
+		ids, DetectionDrawing, FeaturedArtworkGroup, DetectionCompleted, true).Find(&rounds).Error; err != nil {
+		return nil, nil, err
+	}
+	var rendered []string
+	for _, round := range rounds {
+		if round.Result == "rendered" {
+			rendered = append(rendered, round.ID)
+		}
+	}
+	if len(rendered) > 0 {
+		var artwork []ModelDetectionArtwork
+		if err := db.Where("round_id IN ?", rendered).Find(&artwork).Error; err != nil {
+			return nil, nil, err
+		}
+		for _, row := range artwork {
+			images[row.RoundID] = row.PNG
+		}
+	}
+	return rounds, images, nil
 }
 
 func modelDetectionQuery(ctx context.Context, filter ModelDetectionFilter) *gorm.DB {

@@ -16,7 +16,7 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-.sign-in-page[data-scene='rainbow'] {
+.dark .sign-in-page[data-scene='rainbow'] {
   --background: #060b19;
   --input: #697692;
   background:
@@ -38,12 +38,22 @@ For commercial licensing, please contact support@quantumnous.com
   translate: -50% -60%;
   width: 154%;
   aspect-ratio: 6 / 5;
-  background: url('../assets/rainbow-lake.webp') center / contain no-repeat;
+  background: url('../assets/rainbow-lake-day.webp') center / contain no-repeat;
   mask-image:
-    linear-gradient(90deg, transparent, black 17% 78%, transparent 92%),
+    linear-gradient(
+      90deg,
+      transparent,
+      black 17% 78%,
+      transparent var(--rainbow-edge, 92%)
+    ),
     linear-gradient(transparent, black 18% 66%, transparent 75%);
   mask-composite: intersect;
 }
+
+.dark .rainbow-art {
+  background-image: url('../assets/rainbow-lake.webp');
+}
+
 /* Keep the trails concentric with the artwork's 302-unit arc on a 1200×1000 canvas. */
 .rainbow-art span {
   position: absolute;
@@ -88,6 +98,11 @@ For commercial licensing, please contact support@quantumnous.com
   box-shadow:
     0 0 0.8cqw 0.28cqw white,
     0 0 2.3cqw 0.85cqw currentColor;
+}
+:root:not(.dark) .rainbow-trail::after {
+  box-shadow:
+    0 0 0.6cqw 0.18cqw white,
+    0 0 1.6cqw 0.38cqw #626fb186;
 }
 .rainbow-trail:nth-child(2) {
   width: 44.33%;
@@ -137,9 +152,13 @@ For commercial licensing, please contact support@quantumnous.com
   width: 22%;
   aspect-ratio: 8;
   border-radius: 50%;
-  border: 1px solid #bddaff;
-  box-shadow: 0 0 0.6cqw #738dff;
+  border: 1px solid #fff;
+  box-shadow: 0 0 0.5cqw #2278ab99;
   animation: rainbow-wave 4.4s ease-out infinite;
+}
+.dark .rainbow-ripple {
+  border-color: #bddaff;
+  box-shadow: 0 0 0.6cqw #738dff;
 }
 .rainbow-ripple:last-child {
   animation-delay: -2.2s;
@@ -167,11 +186,21 @@ For commercial licensing, please contact support@quantumnous.com
     aspect-ratio: 1 / 0.68;
   }
   .rainbow-art {
+    /* Fade before the form: half the padded layout minus half the 380px panel and a 10px gap. */
+    --rainbow-edge: min(91%, 50% + 46vw - 200px);
     width: 160%;
     top: 71%;
     mask-image:
-      linear-gradient(90deg, transparent, black 12% 77%, transparent 91%),
+      linear-gradient(
+        90deg,
+        transparent,
+        black 12% min(77%, var(--rainbow-edge) - 10%),
+        transparent var(--rainbow-edge)
+      ),
       linear-gradient(transparent, black 17% 70%, transparent 83%);
+  }
+  .dark .rainbow-art {
+    --rainbow-edge: 91%;
   }
 }
 @media (max-width: 63.99rem) and (max-height: 46rem) {
@@ -189,6 +218,9 @@ For commercial licensing, please contact support@quantumnous.com
   .rainbow-scene {
     width: 100%;
     align-self: end;
+  }
+  :root:not(.dark) .rainbow-art {
+    --rainbow-edge: 86%;
   }
   [data-scene='rainbow'] .sign-in-models {
     grid-area: 2 / 1;

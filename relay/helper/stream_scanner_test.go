@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	"github.com/QuantumNous/new-api/relaykit/dto"
@@ -161,6 +162,32 @@ func TestNewStreamScanner_AllowsLargeStreamLine(t *testing.T) {
 	require.True(t, scanner.Scan())
 	assert.Equal(t, "data: "+payload, scanner.Text())
 	require.NoError(t, scanner.Err())
+}
+
+func TestStreamScannerHandler_DetectionResponsesAllowsLargeStream(t *testing.T) {
+	t.Parallel()
+
+	var body strings.Builder
+	body.WriteString(`data: {"type":"response.output_text.delta","delta":"` + strings.Repeat("x", 200<<10) + "\"}\n\n")
+	for range 2500 {
+		body.WriteString(`data: {"type":"response.output_text.delta","delta":"` + strings.Repeat("y", 800) + "\"}\n\n")
+	}
+	body.WriteString("data: [DONE]\n\n")
+
+	c, resp, info := setupStreamTest(t, strings.NewReader(body.String()))
+	common.SetContextKey(c, constant.ContextKeyModelDetectionSample, true)
+	common.SetContextKey(c, constant.ContextKeyModelDetectionResponses, true)
+	info.DisablePing = true
+
+	var count atomic.Int64
+	StreamScannerHandler(c, resp, info, func(string, *StreamResult) {
+		count.Add(1)
+	})
+
+	assert.Equal(t, int64(2501), count.Load())
+	require.NotNil(t, info.StreamStatus)
+	assert.Equal(t, relaycommon.StreamEndReasonDone, info.StreamStatus.EndReason)
+	assert.NoError(t, info.StreamStatus.EndError)
 }
 
 func TestStreamScannerHandler_EmptyBody(t *testing.T) {

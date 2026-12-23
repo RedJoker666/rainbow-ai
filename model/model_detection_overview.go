@@ -14,33 +14,7 @@ type ModelDetectionTarget struct {
 	TargetModel string `json:"model"`
 }
 
-type ModelDetectionReportSnapshot struct {
-	ModelDetectionDetail
-	LatestExecution string
-	LatestAt        int64
-}
-
-// LatestModelDetectionReportSnapshots returns one persisted ranking per visible target.
-// Keep the snapshot projection separate from the timeline UNION, which returns summaries only.
-func LatestModelDetectionReportSnapshots(ctx context.Context, display *[]ModelDetectionTarget, ownerID int) ([]ModelDetectionReportSnapshot, error) {
-	query := DB.WithContext(ctx).Model(&ModelDetectionRound{}).Where("kind = ? AND has_report = ?", DetectionFingerprint, true)
-	if ownerID != 0 {
-		query = query.Where("owner_id = ?", ownerID)
-	}
-	if display != nil && ownerID == 0 {
-		query = restrictDetectionTargets(query, *display)
-	}
-	var rows []ModelDetectionReportSnapshot
-	latest := ` FROM model_detection_rounds recent
-		WHERE recent.target_group = model_detection_rounds.target_group AND recent.target_model = model_detection_rounds.target_model
-		AND recent.kind = model_detection_rounds.kind ORDER BY recent.created_at DESC, recent.id DESC LIMIT 1)`
-	err := query.Where(`NOT EXISTS (SELECT 1 FROM model_detection_rounds newer
-		WHERE newer.target_group = model_detection_rounds.target_group AND newer.target_model = model_detection_rounds.target_model
-		AND newer.kind = model_detection_rounds.kind AND newer.has_report = ?
-		AND (newer.created_at > model_detection_rounds.created_at OR (newer.created_at = model_detection_rounds.created_at AND newer.id > model_detection_rounds.id)))`, true).
-		Select("id, target_group, target_model, created_at, snapshot, (SELECT recent.execution" + latest + " AS latest_execution, (SELECT recent.created_at" + latest + " AS latest_at").Find(&rows).Error
-	return rows, err
-}
+const modelDetectionLaneLimit = 20
 
 type ModelDetectionTargetOverview struct {
 	ModelDetectionTarget
@@ -87,7 +61,7 @@ func ModelDetectionOverview(ctx context.Context, filter ModelDetectionFilter, af
 			case 3:
 				base = base.Where("has_artwork = ?", true).Limit(1)
 			default:
-				base = base.Limit(48)
+				base = base.Limit(modelDetectionLaneLimit)
 			}
 			parts = append(parts, "SELECT ? AS lane, r.* FROM (?) AS r")
 			args = append(args, lane, base.Select(detectionSummaryColumns))

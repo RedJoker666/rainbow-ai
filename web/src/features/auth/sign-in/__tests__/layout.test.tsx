@@ -16,6 +16,10 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
+import { readFileSync } from 'node:fs'
+import { dirname, resolve } from 'node:path'
+import { fileURLToPath } from 'node:url'
+
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import {
   act,
@@ -28,12 +32,14 @@ import {
 } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import type { ReactNode } from 'react'
-import { afterEach, beforeEach, expect, it, vi } from 'vitest'
+import { afterEach, assert, beforeEach, expect, it, vi } from 'vitest'
 
+import { ThemeProvider } from '@/context/theme-provider'
 import * as authApi from '@/features/auth/api'
 import type { SystemStatus } from '@/features/auth/types'
 import { DEFAULT_LOGO } from '@/lib/constants'
 import { MODEL_PROVIDERS } from '@/lib/model-provider'
+import { THEME_STORAGE_KEYS } from '@/lib/theme-storage'
 import { useSystemConfigStore } from '@/stores/system-config-store'
 
 import { SignIn } from '../index'
@@ -77,7 +83,9 @@ function renderSignIn(status: SystemStatus = authState.status ?? {}) {
   authState.status = status
   return render(
     <QueryClientProvider client={new QueryClient()}>
-      <SignIn />
+      <ThemeProvider>
+        <SignIn />
+      </ThemeProvider>
     </QueryClientProvider>
   )
 }
@@ -98,10 +106,68 @@ afterEach(() => {
   cleanup()
   useSystemConfigStore.setState(useSystemConfigStore.getInitialState())
   localStorage.removeItem('system-config-storage')
+  localStorage.removeItem(THEME_STORAGE_KEYS.mode)
+  document.documentElement.classList.remove('light', 'dark')
   delete window.turnstile
   authState.status = null
   authState.scene = undefined
   vi.restoreAllMocks()
+})
+
+it('uses the saved theme and switches to light mode without clearing the form', async () => {
+  localStorage.setItem(THEME_STORAGE_KEYS.mode, 'dark')
+  const user = userEvent.setup()
+  renderSignIn({})
+
+  const username = screen.getByRole('textbox', { name: 'Username or Email' })
+  expect(username.closest('.dark')).toBe(document.documentElement)
+  await user.type(username, 'alice')
+  await user.click(screen.getByRole('button', { name: 'Toggle theme' }))
+  await user.click(screen.getByRole('menuitem', { name: 'Light' }))
+
+  expect(document.documentElement).toHaveClass('light')
+  expect(username.closest('.dark')).toBeNull()
+  expect(username).toHaveValue('alice')
+  expect(localStorage.getItem(THEME_STORAGE_KEYS.mode)).toBe('light')
+})
+
+it('keeps the full rainbow scene when switching from night to daylight', async () => {
+  const stylesDirectory = resolve(
+    dirname(fileURLToPath(import.meta.url)),
+    '../../../../styles'
+  )
+  const style = document.createElement('style')
+  style.textContent = ['sign-in.css', 'sign-in-rainbow.css']
+    .map((file) => readFileSync(resolve(stylesDirectory, file), 'utf8'))
+    .join('\n')
+  document.head.append(style)
+
+  try {
+    localStorage.setItem(THEME_STORAGE_KEYS.mode, 'dark')
+    const user = userEvent.setup()
+    const { container } = renderSignIn({})
+    const scene = container.querySelector('.rainbow-scene')
+    const artwork = scene?.querySelector('.rainbow-art')
+    assert(scene && artwork, 'Expected the rainbow artwork')
+    const { width, top, translate, backgroundImage } = getComputedStyle(artwork)
+    const { overflow } = getComputedStyle(scene)
+
+    await user.click(screen.getByRole('button', { name: 'Toggle theme' }))
+    await user.click(screen.getByRole('menuitem', { name: 'Light' }))
+
+    const dayCanvas = getComputedStyle(artwork)
+    const dayScene = getComputedStyle(scene)
+    expect(document.documentElement).toHaveClass('light')
+    expect(backgroundImage).toContain('rainbow-lake.webp')
+    expect(dayCanvas.backgroundImage).toContain('rainbow-lake-day.webp')
+    expect(Number.parseFloat(width)).toBeGreaterThan(100)
+    expect(dayCanvas.width).toBe(width)
+    expect(dayCanvas.top).toBe(top)
+    expect(dayCanvas.translate).toBe(translate)
+    expect(dayScene.overflow).toBe(overflow)
+  } finally {
+    style.remove()
+  }
 })
 
 it('places credentials, registration, Turnstile, and alternative sign-in in order', async () => {

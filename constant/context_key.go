@@ -17,6 +17,7 @@ const (
 	ContextKeyModelDetectionTarget      ContextKey = "model_detection_target"
 	ContextKeyModelDetectionPrompt      ContextKey = "model_detection_prompt"
 	ContextKeyModelDetectionStream      ContextKey = "model_detection_stream"
+	ContextKeyModelDetectionResponses   ContextKey = "model_detection_responses"
 	ContextKeyModelDetectionDiagnostics ContextKey = "model_detection_diagnostics"
 
 	/* token related keys */

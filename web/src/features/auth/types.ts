@@ -123,6 +123,7 @@ export interface SystemStatus {
     display_token_stat_enabled?: boolean
     quota_per_unit?: number
     quota_display_type?: string
+    qq_group_share_url?: string
     usd_exchange_rate?: number
     custom_currency_symbol?: string
     custom_currency_exchange_rate?: number
@@ -170,6 +171,7 @@ export interface SystemStatus {
   display_token_stat_enabled?: boolean
   quota_per_unit?: number
   quota_display_type?: string
+  qq_group_share_url?: string
   usd_exchange_rate?: number
   custom_currency_symbol?: string
   custom_currency_exchange_rate?: number

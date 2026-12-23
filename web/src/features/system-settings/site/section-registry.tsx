@@ -45,6 +45,7 @@ const SITE_SECTIONS = [
           TaskPublicAddress: settings.TaskPublicAddress,
           general_setting: {
             docs_link: settings['general_setting.docs_link'],
+            qq_group_share_url: settings['general_setting.qq_group_share_url'],
           },
           legal: {
             user_agreement: settings['legal.user_agreement'],

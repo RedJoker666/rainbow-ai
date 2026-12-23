@@ -32,6 +32,7 @@ import {
 } from '@/components/ui/form'
 import { Input } from '@/components/ui/input'
 import { Textarea } from '@/components/ui/textarea'
+import { isValidQQGroupShareLink } from '@/lib/qq-group-share-link'
 
 import { FormDirtyIndicator } from '../components/form-dirty-indicator'
 import { FormNavigationGuard } from '../components/form-navigation-guard'
@@ -56,6 +57,7 @@ const _systemInfoSchema = z.object({
   HomePageContent: z.string().optional(),
   general_setting: z.object({
     docs_link: z.string(),
+    qq_group_share_url: z.string().refine(isValidQQGroupShareLink),
   }),
   legal: z.object({
     user_agreement: z.string().optional(),
@@ -88,6 +90,9 @@ export function SystemInfoSection({ defaultValues }: SystemInfoSectionProps) {
     HomePageContent: normalizeValue(defaultValues.HomePageContent),
     general_setting: {
       docs_link: normalizeValue(defaultValues.general_setting?.docs_link),
+      qq_group_share_url: normalizeValue(
+        defaultValues.general_setting?.qq_group_share_url
+      ),
     },
     legal: {
       user_agreement: normalizeValue(defaultValues.legal?.user_agreement),
@@ -112,6 +117,12 @@ export function SystemInfoSection({ defaultValues }: SystemInfoSectionProps) {
     HomePageContent: z.string().optional(),
     general_setting: z.object({
       docs_link: z.string(),
+      qq_group_share_url: z.string().refine(isValidQQGroupShareLink, {
+        error: () =>
+          t(
+            'QQ group share link must be an HTTPS qm.qq.com/q/... or qun.qq.com/universal-share/share URL'
+          ),
+      }),
     }),
     legal: z.object({
       user_agreement: z.string().optional(),
@@ -248,6 +259,25 @@ export function SystemInfoSection({ defaultValues }: SystemInfoSectionProps) {
                     </FormControl>
                     <FormDescription>
                       {t('Link to your documentation site')}
+                    </FormDescription>
+                    <FormMessage />
+                  </FormItem>
+                )}
+              />
+
+              <FormField
+                control={form.control}
+                name='general_setting.qq_group_share_url'
+                render={({ field }) => (
+                  <FormItem>
+                    <FormLabel>{t('QQ Group Share Link')}</FormLabel>
+                    <FormControl>
+                      <Input placeholder='https://qm.qq.com/q/...' {...field} />
+                    </FormControl>
+                    <FormDescription>
+                      {t(
+                        'Get it from the QQ group profile card → Share → Copy link'
+                      )}
                     </FormDescription>
                     <FormMessage />
                   </FormItem>

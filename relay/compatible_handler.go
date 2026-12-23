@@ -45,6 +45,16 @@ func modelDetectionRejected() *types.NewAPIError {
 	return types.NewErrorWithStatusCode(fmt.Errorf("incompatible detection sample"), types.ErrorCodeRequestRejected, http.StatusBadRequest)
 }
 
+func validModelDetectionChatSample(c *gin.Context, request *dto.GeneralOpenAIRequest) bool {
+	if request == nil || request.Model != common.GetContextKeyString(c, constant.ContextKeyModelDetectionTarget) ||
+		!ValidModelDetectionRequest(c, request) || len(request.Messages) != 1 {
+		return false
+	}
+	message := request.Messages[0]
+	text, ok := message.Content.(string)
+	return ok && message.Role == "user" && text == common.GetContextKeyString(c, constant.ContextKeyModelDetectionPrompt)
+}
+
 func TextHelper(c *gin.Context, info *relaycommon.RelayInfo) (newAPIError *types.NewAPIError) {
 	detection := common.GetContextKeyBool(c, constant.ContextKeyModelDetectionSample)
 	info.InitChannelMeta(c)
@@ -100,11 +110,21 @@ func TextHelper(c *gin.Context, info *relaycommon.RelayInfo) (newAPIError *types
 	passThroughGlobal := model_setting.GetGlobalSettings().PassThroughRequestEnabled
 	viaResponses := info.RelayMode == relayconstant.RelayModeChatCompletions && !passThroughGlobal &&
 		!info.ChannelSetting.PassThroughBodyEnabled && service.ShouldChatCompletionsUseResponsesGlobal(info.ChannelId, info.ChannelType, info.OriginModelName)
-	if detection && (info.ChannelType != constant.ChannelTypeOpenAI || passThroughGlobal || info.ChannelSetting.PassThroughBodyEnabled || viaResponses) {
+	detectionResponses := detection && common.GetContextKeyBool(c, constant.ContextKeyModelDetectionResponses)
+	if detection && (info.ChannelType != constant.ChannelTypeOpenAI || passThroughGlobal || info.ChannelSetting.PassThroughBodyEnabled || (viaResponses && !detectionResponses)) {
 		return modelDetectionRejected()
 	}
+	if detectionResponses {
+		viaResponses = true
+	}
 	if viaResponses {
+		if detection && !validModelDetectionChatSample(c, request) {
+			return modelDetectionRejected()
+		}
 		applySystemPromptIfNeeded(c, info, request)
+		if detection && !validModelDetectionChatSample(c, request) {
+			return modelDetectionRejected()
+		}
 		usage, newApiErr := textRequestViaResponses(c, info, adaptor, request)
 		if newApiErr != nil {
 			return newApiErr

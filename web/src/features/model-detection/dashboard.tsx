@@ -90,6 +90,7 @@ export function DetectionDashboard(props: {
           <TabsContent value='all' keepMounted={Boolean(mounted.all)}>
             {(active === 'all' || mounted.all) && (
               <DashboardOverview
+                active={active === 'all'}
                 filters={{
                   group: props.search.group,
                 }}

@@ -34,6 +34,7 @@ import {
 import type { ReactNode } from 'react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
+import { IconQQ } from '@/assets/brand-icons'
 import { checkIsActive } from '@/components/layout/lib/url-utils'
 import { invalidateModelPricing } from '@/features/model-pricing/api'
 import {
@@ -66,12 +67,18 @@ afterEach(() => {
   useAuthStore.getState().auth.reset()
 })
 
-function sidebarFor(admin?: object, user?: object, canConfigure = true) {
+function sidebarFor(
+  admin?: object,
+  user?: object,
+  canConfigure = true,
+  qqGroupShareURL?: string
+) {
   const client = new QueryClient({
     defaultOptions: { queries: { retry: false } },
   })
   client.setQueryData(['status'], {
     SidebarModulesAdmin: admin ? JSON.stringify(admin) : '',
+    qq_group_share_url: qqGroupShareURL,
   })
   useAuthStore.getState().auth.setUser({
     id: 1,
@@ -138,6 +145,37 @@ describe('security sidebar visibility', () => {
         .flatMap((group) => group.items)
         .some((item) => item.title === 'Security & Access')
     ).toBe(true)
+  })
+})
+
+describe('QQ group sidebar entry', () => {
+  const shareURL = 'https://qun.qq.com/universal-share/share?ac=1&authKey=test'
+
+  it('shows the group between personal and admin when the share link is configured', () => {
+    const { result } = sidebarFor(undefined, undefined, true, shareURL)
+    const ids = result.current.map((group) => group.id)
+    expect(ids.indexOf('group')).toBe(ids.indexOf('personal') + 1)
+    expect(ids.indexOf('group')).toBeLessThan(ids.indexOf('admin'))
+    expect(result.current.find((group) => group.id === 'group')).toEqual({
+      id: 'group',
+      title: 'Group Section',
+      items: [{ title: 'QQ Group', url: '/qq-group', icon: IconQQ }],
+    })
+  })
+
+  it('hides the whole group when the share link is not configured', () => {
+    const { result } = sidebarFor(undefined, undefined, true)
+    expect(result.current.some((group) => group.id === 'group')).toBe(false)
+  })
+
+  it('can disable the QQ group module from the sidebar config', () => {
+    const { result } = sidebarFor(
+      { group: { qq: false } },
+      undefined,
+      true,
+      shareURL
+    )
+    expect(result.current.some((group) => group.id === 'group')).toBe(false)
   })
 })
 

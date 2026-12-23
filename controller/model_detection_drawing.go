@@ -75,7 +75,7 @@ func ModelDetectionDrawingPresets(c *gin.Context) {
 		if preset.Enabled {
 			presets = append(presets, publicPreset{
 				ID: preset.ID, Version: preset.Version, Title: preset.Title, Prompt: preset.Prompt,
-				RequestPrompt: preset.Prompt, Checks: preset.Checks, CustomReview: preset.CustomReview,
+				RequestPrompt: preset.RequestPrompt(), Checks: preset.Checks, CustomReview: preset.CustomReview,
 			})
 		}
 	}
@@ -136,7 +136,7 @@ func StartModelDetectionDrawing(c *gin.Context) {
 		return
 	}
 	binding := &detectionRoundBinding{TokenID: token.Id, ChannelID: target.channel.Id, ChannelKeyIndex: target.keyIndex}
-	round, snapshot := newDrawingRound(user, target, preset, time.Now(), binding)
+	round, snapshot := newDrawingRound(user, target, preset, time.Now(), model.DetectionDrawingManual, binding)
 	if err := model.CreateModelDetectionRound(requestCtx, &round); err != nil {
 		release()
 		c.JSON(http.StatusServiceUnavailable, gin.H{"code": "history_unavailable"})
@@ -179,7 +179,7 @@ func StopModelDetectionDrawing(c *gin.Context) {
 	common.ApiSuccess(c, gin.H{"cancelled": cancelDrawing(id)})
 }
 
-func newDrawingRound(user *model.UserBase, target modelDetectionTarget, preset model.ModelDetectionDrawingPreset, started time.Time, binding *detectionRoundBinding) (model.ModelDetectionRound, detectionSnapshot) {
+func newDrawingRound(user *model.UserBase, target modelDetectionTarget, preset model.ModelDetectionDrawingPreset, started time.Time, source string, binding *detectionRoundBinding) (model.ModelDetectionRound, detectionSnapshot) {
 	round := model.ModelDetectionRound{
 		ID: common.GetUUID(), OwnerID: user.Id, Kind: model.DetectionDrawing,
 		TargetGroup: target.group, TargetModel: target.model, CreatedAt: started.Unix(),
@@ -187,14 +187,17 @@ func newDrawingRound(user *model.UserBase, target modelDetectionTarget, preset m
 		Deadline:  started.Add(drawingRoundTimeout + 15*time.Second).Unix(),
 		Execution: model.DetectionRunning,
 	}
-	snapshot := detectionSnapshot{Version: 2, Binding: binding, PresetTitle: preset.Title, Prompt: preset.Prompt, Review: slices.Clone(preset.Checks), CustomReview: preset.CustomReview}
+	snapshot := detectionSnapshot{
+		Version: 2, Source: source, Binding: binding, PresetTitle: preset.Title,
+		Prompt: preset.RequestPrompt(), Review: slices.Clone(preset.Checks), CustomReview: preset.CustomReview,
+	}
 	initial, _ := common.Marshal(snapshot)
 	round.Snapshot = model.LongText(initial)
 	return round, snapshot
 }
 
 func executeDrawing(ctx, parent context.Context, user *model.UserBase, target modelDetectionTarget, preset model.ModelDetectionDrawingPreset, retry func() *model.UserBase) (string, bool, string) {
-	round, snapshot := newDrawingRound(user, target, preset, time.Now(), nil)
+	round, snapshot := newDrawingRound(user, target, preset, time.Now(), model.DetectionDrawingSitePoll, nil)
 	if err := model.CreateModelDetectionRound(ctx, &round); err != nil {
 		return "", false, ""
 	}
@@ -203,11 +206,13 @@ func executeDrawing(ctx, parent context.Context, user *model.UserBase, target mo
 
 func executeDrawingRun(ctx, parent context.Context, round *model.ModelDetectionRound, snapshot detectionSnapshot, target modelDetectionTarget, preset model.ModelDetectionDrawingPreset, user *model.UserBase, token *model.Token, retry func() *model.UserBase) (string, bool, string) {
 	started := time.Unix(round.CreatedAt, 0)
-	prompt := preset.Prompt
+	prompt := preset.RequestPrompt()
 	run := func(account *model.UserBase) modelDetectionSampleResult {
 		sampleCtx, cancel := context.WithTimeout(ctx, drawingSampleTimeout)
 		defer cancel()
-		return runModelDetectionSample(sampleCtx, account, token, &target, prompt, detectionSampleOptions{drawing: true})
+		// Use the Responses API because the upstream will not send headers for a
+		// long Chat Completions generation until it is done (Cloudflare 524).
+		return runModelDetectionSample(sampleCtx, account, token, &target, prompt, detectionSampleOptions{drawing: true, stream: true, responses: true})
 	}
 	result := run(user)
 	if result.failure == detectionUpstreamError && retry != nil && ctx.Err() == nil {

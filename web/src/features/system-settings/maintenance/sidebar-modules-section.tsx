@@ -77,6 +77,10 @@ export function SidebarModulesSection({
       title: t('Personal area'),
       description: t('Wallet management and personal preferences.'),
     },
+    group: {
+      title: t('Group Section'),
+      description: t('Community links and groups.'),
+    },
     admin: {
       title: t('Admin area'),
       description: t('Global configuration and administrative tools.'),
@@ -135,6 +139,12 @@ export function SidebarModulesSection({
       security: {
         title: t('Security & Access'),
         description: t('Manage your security settings and account access'),
+      },
+    },
+    group: {
+      qq: {
+        title: t('QQ Group'),
+        description: t('Join the QQ group.'),
       },
     },
     admin: {

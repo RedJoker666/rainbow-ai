@@ -7,6 +7,11 @@ DEV_API_SERVICE = new-api
 DEV_POSTGRES_DB = new-api
 DEV_POSTGRES_USER = root
 DEV_SQLITE_PATH ?= one-api.db
+DEV_API_COMPOSE = docker compose -f $(DEV_COMPOSE_FILE)
+DEV_API_SERVICES ?=
+DEV_START_API = go run main.go
+DEV_WEB_HOST ?= 0.0.0.0
+DEV_LOCAL_CONFIG ?= $(HOME)/.config/rainbow-pg-tunnel/dev.mk
 
 .PHONY: all build-web build-all-web start-api dev dev-api dev-api-rebuild dev-web reset-setup test
 
@@ -21,21 +26,21 @@ build-all-web: build-web
 
 start-api:
 	@echo "Starting api dev server..."
-	@cd $(API_DIR) && go run main.go &
+	@cd $(API_DIR) && $(DEV_START_API) &
 
 dev-api:
 	@echo "Starting api services (docker)..."
-	@docker compose -f $(DEV_COMPOSE_FILE) up -d
+	@$(DEV_API_COMPOSE) up -d $(DEV_API_SERVICES)
 
 dev-api-rebuild:
 	@echo "Rebuilding and starting api service (docker)..."
-	@docker compose -f $(DEV_COMPOSE_FILE) up -d --build $(DEV_API_SERVICE)
+	@$(DEV_API_COMPOSE) up -d --build $(DEV_API_SERVICE)
 
 dev-web:
 	@echo "Starting web frontend dev server..."
 	@echo "Web frontend: http://localhost:$(DEV_WEB_PORT)"
 	@cd $(WEB_DIR) && bun install
-	@cd $(WEB_DIR) && bun run dev -- --host 0.0.0.0 --port $(DEV_WEB_PORT)
+	@cd $(WEB_DIR) && bun run dev -- --host $(DEV_WEB_HOST) --port $(DEV_WEB_PORT)
 
 dev: dev-api dev-web
 
@@ -75,3 +80,5 @@ reset-setup:
 		echo "Start the dev stack with 'make dev-api', or set SQLITE_PATH/DEV_SQLITE_PATH to your local SQLite database."; \
 		exit 1; \
 	fi
+
+-include $(DEV_LOCAL_CONFIG)

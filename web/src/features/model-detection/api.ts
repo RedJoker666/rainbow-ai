@@ -32,6 +32,7 @@ export const reportSchema = z.object({
         model: z.string(),
         display_name: z.string(),
         family_name: z.string(),
+        score: z.number().nullish(),
         probability: z.number().min(0).max(1).nullish(),
       })
     )

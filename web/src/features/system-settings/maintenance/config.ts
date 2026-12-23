@@ -74,6 +74,10 @@ export const SIDEBAR_MODULES_DEFAULT: SidebarModulesAdminConfig = {
     personal: true,
     security: true,
   },
+  group: {
+    enabled: true,
+    qq: true,
+  },
   admin: {
     enabled: true,
     channel: true,

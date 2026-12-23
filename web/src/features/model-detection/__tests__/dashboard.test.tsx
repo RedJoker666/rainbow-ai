@@ -10,7 +10,7 @@ import {
 import userEvent from '@testing-library/user-event'
 import i18next from 'i18next'
 import { useState } from 'react'
-import { afterEach, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import zh from '@/i18n/locales/zh.json'
 import { api } from '@/lib/http-client'
@@ -19,6 +19,7 @@ import { useAuthStore } from '@/stores/auth-store'
 
 import { DetectionDashboard } from '../dashboard'
 import type { DashboardSearch } from '../dashboard-search'
+import { roundTime } from '../history-presentation'
 
 const artwork = {
   id: '1'.repeat(32),
@@ -57,16 +58,18 @@ function renderDashboard(initial: DashboardSearch = {}) {
       />
     )
   }
-  return render(
+  const view = render(
     <QueryClientProvider client={client}>
       <Harness />
     </QueryClientProvider>
   )
+  return { ...view, client }
 }
 
 afterEach(() => {
   vi.useRealTimers()
-  useAuthStore.getState().auth.setUser(null)
+  useAuthStore.getState().auth.reset()
+  vi.unstubAllGlobals()
   vi.restoreAllMocks()
 })
 
@@ -198,9 +201,25 @@ it('lets administrators update the reference bank from the dashboard header', as
   )
 })
 
-it('opens all detections by default and keeps the latest artwork accessible after a failed round', async () => {
+it('opens all detections without thumbnails and keeps prior results accessible after a failed round', async () => {
   const user = userEvent.setup()
-  vi.spyOn(api, 'get').mockImplementation(async (path) => {
+  const latest = {
+    ...failed,
+    created_at: artwork.created_at + 3600,
+    ended_at: artwork.ended_at + 3600,
+  }
+  const report = {
+    ...artwork,
+    id: '3'.repeat(32),
+    created_at: artwork.created_at - 3600,
+    ended_at: artwork.ended_at - 3600,
+    kind: 'fingerprint',
+    result: 'scored',
+    has_report: true,
+    has_artwork: false,
+    preset_id: undefined,
+  }
+  const read = vi.spyOn(api, 'get').mockImplementation(async (path) => {
     if (path.endsWith('/overview')) {
       return {
         data: {
@@ -210,23 +229,47 @@ it('opens all detections by default and keeps the latest artwork accessible afte
               {
                 group: artwork.group,
                 model: artwork.model,
-                fingerprint: [],
-                drawing: [artwork, failed],
-                latest: failed,
-                latest_report: null,
+                fingerprint: [report],
+                drawing: [artwork, latest],
+                latest,
+                latest_report: report,
                 latest_artwork: artwork,
-                stats: { fingerprint: 0, drawing: 2, total: 2, failed: 1 },
+                stats: { fingerprint: 1, drawing: 2, total: 3, failed: 1 },
               },
             ],
             next: '',
-            since: artwork.created_at - 86400,
-            until: artwork.ended_at,
+            since: latest.ended_at - 7 * 86400,
+            until: latest.ended_at,
           },
         },
       }
     }
     if (path.endsWith('/artwork')) {
       return { data: new Blob(['png'], { type: 'image/png' }) }
+    }
+    if (path.endsWith(report.id)) {
+      return {
+        data: {
+          success: true,
+          data: {
+            round: report,
+            snapshot: {
+              report: {
+                group: report.group,
+                model: report.model,
+                reference: 'test',
+                revision: '1',
+                status: 'scored',
+                used: 3,
+                evidence_insufficient: false,
+                candidates: [
+                  { model: 'a', display_name: 'Reference A', family_name: 'A' },
+                ],
+              },
+            },
+          },
+        },
+      }
     }
     if (path.endsWith(artwork.id)) {
       return {
@@ -252,8 +295,42 @@ it('opens all detections by default and keeps the latest artwork accessible afte
     'true'
   )
   const lane = await screen.findByRole('group', { name: 'Drawing detection' })
-  expect(within(lane).getAllByRole('button')).toHaveLength(2)
+  const points = within(lane).getAllByRole('button')
+  expect(points).toHaveLength(2)
+  expect(points[1]).toHaveAccessibleName(/Failed/)
+  expect(screen.queryByText('Last 7 days · Total: 3')).not.toBeInTheDocument()
+  const card = screen
+    .getByRole('heading', { name: artwork.model })
+    .closest('[data-slot="card"]') as HTMLElement
+  const details = within(card).getByRole('button', { name: 'Details' })
+  expect(details).toHaveAttribute('aria-expanded', 'false')
+  await user.click(details)
+  expect(details).toHaveAttribute('aria-expanded', 'true')
+  expect(screen.getByText('Last 7 days · Total: 3')).toBeVisible()
+  expect(screen.getByText(/2025.* – .*2025/)).toBeVisible()
+  expect(screen.getByText('Fingerprint detection 1')).toBeVisible()
+  expect(screen.getByText('Drawing detection 2')).toBeVisible()
+  expect(screen.getByText('Failed 1')).toBeVisible()
+  expect(
+    screen.queryByRole('button', { name: 'Enlarge' })
+  ).not.toBeInTheDocument()
+  expect(read).not.toHaveBeenCalledWith(
+    expect.stringContaining('/history/'),
+    expect.anything()
+  )
+  const reportTrigger = screen.getByRole('button', { name: /Latest report/ })
+  await user.click(reportTrigger)
+  const results = await screen.findByRole('dialog', { name: report.model })
+  expect(
+    within(results).getByRole('heading', { name: 'Reference A' })
+  ).toBeVisible()
+  await user.keyboard('{Escape}')
+  expect(reportTrigger).toHaveFocus()
   const trigger = screen.getByRole('button', { name: /Latest artwork/ })
+  const firstPointTime = points[0].getAttribute('aria-label')?.split(' · ')[0]
+  const secondPointTime = points[1].getAttribute('aria-label')?.split(' · ')[0]
+  expect(trigger).toHaveTextContent(firstPointTime ?? '')
+  expect(trigger).not.toHaveTextContent(secondPointTime ?? '')
   trigger.focus()
   await user.keyboard('{Enter}')
   const dialog = await screen.findByRole('dialog', { name: artwork.model })
@@ -273,12 +350,17 @@ it('opens all detections by default and keeps the latest artwork accessible afte
 
 it('keeps the timeline position after opening a point and shows an empty state for unmatched filters', async () => {
   const user = userEvent.setup()
-  const rounds = Array.from({ length: 48 }, (_, index) => ({
+  const rounds = Array.from({ length: 20 }, (_, index) => ({
     ...artwork,
     id: (index + 1).toString(16).padStart(32, '0'),
     created_at: artwork.created_at + index,
     result: '',
     has_artwork: false,
+  }))
+  const fingerprints = rounds.map((round) => ({
+    ...round,
+    id: `f${round.id.slice(1)}`,
+    kind: 'fingerprint',
   }))
   vi.spyOn(api, 'get').mockImplementation(async (path, config) => {
     if (path.endsWith('/overview')) {
@@ -293,15 +375,15 @@ it('keeps the timeline position after opening a point and shows an empty state f
                   {
                     group: artwork.group,
                     model: artwork.model,
-                    fingerprint: [],
+                    fingerprint: fingerprints,
                     drawing: rounds,
                     latest: rounds.at(-1),
                     latest_report: null,
                     latest_artwork: null,
                     stats: {
-                      fingerprint: 0,
-                      drawing: 48,
-                      total: 48,
+                      fingerprint: 20,
+                      drawing: 20,
+                      total: 40,
                       failed: 0,
                     },
                   },
@@ -312,10 +394,10 @@ it('keeps the timeline position after opening a point and shows an empty state f
               {
                 group: 'default',
                 models: 1,
-                fingerprint: 0,
-                drawing: 48,
-                total: 48,
-                completed: 47,
+                fingerprint: 20,
+                drawing: 20,
+                total: 40,
+                completed: 39,
                 failed: 1,
               },
               {
@@ -337,30 +419,6 @@ it('keeps the timeline position after opening a point and shows an empty state f
                 failed: 1,
               },
             ],
-            rankings: [
-              {
-                id: '4'.repeat(32),
-                group: 'default',
-                model: 'ranked-model',
-                candidate: 'Reference A',
-                probability: 0.984,
-                used: 3,
-                created_at: artwork.created_at,
-                latest_execution: 'failed',
-                latest_at: artwork.ended_at,
-              },
-              {
-                id: '5'.repeat(32),
-                group: 'third',
-                model: 'partial-model',
-                candidate: 'Reference B',
-                probability: null,
-                used: 2,
-                created_at: artwork.created_at,
-              },
-            ],
-            polling: 'enabled',
-            interval_minutes: 15,
             until: artwork.ended_at,
           },
         },
@@ -373,10 +431,27 @@ it('keeps the timeline position after opening a point and shows an empty state f
   renderDashboard()
   const lane = await screen.findByRole('group', { name: 'Drawing detection' })
   const buttons = within(lane).getAllByRole('button')
-  expect(buttons).toHaveLength(48)
-  const last = buttons[47]
+  expect(buttons).toHaveLength(20)
+  expect(buttons[0].parentElement?.children).toHaveLength(20)
+  expect(buttons[0].getAttribute('aria-label')).toContain(
+    roundTime(rounds[0].created_at, 'en')
+  )
+  expect(buttons[19].getAttribute('aria-label')).toContain(
+    roundTime(rounds[19].created_at, 'en')
+  )
+  expect(
+    screen
+      .getByRole('heading', { name: artwork.model })
+      .closest('[data-slot="card"]')?.parentElement
+  ).toHaveClass('grid-cols-1', '@4xl:grid-cols-2')
+  const fingerprintLane = screen.getByRole('group', {
+    name: 'Fingerprint detection',
+  })
+  expect(within(fingerprintLane).getAllByRole('button')).toHaveLength(20)
+  const last = buttons[19]
   const scroller = last.parentElement?.parentElement
   expect(scroller).toHaveClass('overflow-x-auto')
+  expect(scroller).not.toHaveClass('flex-row-reverse')
   if (!scroller) throw new Error('Timeline scroller is missing')
   scroller.scrollLeft = 160
   last.focus()
@@ -388,37 +463,1104 @@ it('keeps the timeline position after opening a point and shows an empty state f
   expect(last).toHaveFocus()
   expect(scroller.scrollLeft).toBe(160)
   const groups = screen.getByRole('navigation', { name: 'Model groups' })
+  expect(groups.parentElement).toHaveClass('flex-col', '@4xl:flex-row')
+  expect(groups).toHaveClass('overflow-x-auto', '@4xl:flex-col')
   expect(
-    groups.compareDocumentPosition(lane) & Node.DOCUMENT_POSITION_FOLLOWING
-  ).toBeTruthy()
+    screen.queryByRole('heading', { name: 'Model fingerprint overview' })
+  ).not.toBeInTheDocument()
+  expect(screen.queryByText('Polling enabled')).not.toBeInTheDocument()
+  expect(
+    screen.queryByText('Polling interval (minutes)')
+  ).not.toBeInTheDocument()
   const allGroups = within(groups).getByRole('button', {
-    name: /All model groups/,
+    name: /All model groups.*Models 4/,
   })
   expect(allGroups).toHaveAttribute('aria-pressed', 'true')
-  const ranked = screen.getByRole('button', { name: /ranked-model/ })
-  expect(ranked).toHaveTextContent('98.4%')
-  expect(ranked).toHaveTextContent('Failed')
-  expect(
-    screen.getByRole('button', { name: /partial-model/ })
-  ).toHaveTextContent('Usable samples 2')
+  const otherGroup = within(groups).getByRole('button', {
+    name: /other.*Models 2/,
+    pressed: false,
+  })
   expect(screen.queryByText('Completion rate')).not.toBeInTheDocument()
   expect(
     screen.queryByRole('textbox', { name: 'Filter by group' })
   ).not.toBeInTheDocument()
-  expect(screen.getByText('Polling enabled')).toBeVisible()
-  await user.click(within(groups).getByRole('button', { name: /other/ }))
-  expect(within(groups).getByRole('button', { name: /other/ })).toHaveAttribute(
-    'aria-pressed',
-    'true'
-  )
+  otherGroup.focus()
+  await user.keyboard('{Enter}')
+  expect(otherGroup).toHaveAttribute('aria-pressed', 'true')
+  expect(allGroups).toHaveAttribute('aria-pressed', 'false')
   expect(await screen.findByText('No detection records')).toBeVisible()
+  expect(otherGroup).toHaveFocus()
   expect(
     screen.getByRole('button', { name: 'Open fingerprint detection' })
   ).toBeVisible()
 })
 
+it('shows a detection point report summary on hover and keyboard focus without opening the detail', async () => {
+  const user = userEvent.setup()
+  const reportRound = {
+    ...artwork,
+    id: '9'.repeat(32),
+    kind: 'fingerprint',
+    model: 'gpt-6.3-astra',
+    result: 'scored',
+    has_report: true,
+    has_artwork: false,
+  }
+  const report = {
+    group: reportRound.group,
+    model: reportRound.model,
+    reference: 'reference',
+    revision: 'revision',
+    status: 'scored',
+    used: 3,
+    evidence_insufficient: false,
+    candidates: [
+      {
+        model: 'gpt-6.3-astra',
+        display_name: 'gpt-6.3-astra',
+        family_name: 'GPT-6',
+        score: 3.39,
+        probability: 0.98,
+      },
+      {
+        model: 'gpt-6.2-astra',
+        display_name: 'gpt-6.2-astra',
+        family_name: 'GPT-6',
+        score: 2.73,
+        probability: 0.01,
+      },
+      {
+        model: 'gpt-6-astra',
+        display_name: 'gpt-6-astra',
+        family_name: 'GPT-6',
+        score: 2.63,
+        probability: 0.01,
+      },
+    ],
+  }
+  const read = vi.spyOn(api, 'get').mockImplementation(async (path) => {
+    if (path.endsWith('/overview')) {
+      return {
+        data: {
+          success: true,
+          data: {
+            items: [
+              {
+                group: reportRound.group,
+                model: reportRound.model,
+                fingerprint: [reportRound],
+                drawing: [],
+                latest: reportRound,
+                latest_report: reportRound,
+                latest_artwork: null,
+                stats: { fingerprint: 1, drawing: 0, total: 1, failed: 0 },
+              },
+            ],
+            next: '',
+            since: reportRound.created_at - 86400,
+            until: reportRound.ended_at,
+            groups: [
+              {
+                group: reportRound.group,
+                models: 1,
+                fingerprint: 1,
+                drawing: 0,
+                total: 1,
+                failed: 0,
+              },
+            ],
+          },
+        },
+      }
+    }
+    if (path.endsWith(`/history/${reportRound.id}`)) {
+      return {
+        data: {
+          success: true,
+          data: { round: reportRound, snapshot: { report } },
+        },
+      }
+    }
+    if (path.endsWith('/featured')) {
+      return { data: { success: true, data: { items: [], default_id: '' } } }
+    }
+    throw new Error(path)
+  })
+  renderDashboard()
+  const lane = await screen.findByRole('group', {
+    name: 'Fingerprint detection',
+  })
+  const point = within(lane).getByRole('button', { name: /Completed.*Scored/ })
+  expect(screen.queryByText('Closed-set probability')).not.toBeInTheDocument()
+  expect(
+    read.mock.calls.filter(([path]) => path.endsWith(`/${reportRound.id}`))
+  ).toHaveLength(0)
+
+  await user.hover(point)
+  expect(await screen.findByText('Closed-set probability')).toBeVisible()
+  expect(screen.getByText('Detection model')).toBeVisible()
+  expect(screen.getByText('Detection result')).toBeVisible()
+  expect(screen.getByText('Execution status')).toBeVisible()
+  expect(screen.getByText('Usable samples')).toBeVisible()
+  expect(screen.getAllByText('98%')).not.toHaveLength(0)
+  expect(screen.getByText('3.39')).toBeVisible()
+  expect(screen.getAllByText('gpt-6.3-astra').length).toBeGreaterThan(0)
+  expect(screen.getByText('Matches the target model')).toBeVisible()
+  const similarityBars = document.querySelectorAll(
+    '[data-slot="candidate-similarity"]'
+  )
+  expect(similarityBars).toHaveLength(3)
+  expect(similarityBars[0]).toHaveAttribute('aria-valuenow', '100')
+  expect(Number(similarityBars[1].getAttribute('aria-valuenow'))).toBeCloseTo(
+    80.53,
+    1
+  )
+  expect(similarityBars[0].className).toContain('bg-success')
+  expect(similarityBars[1].className).toContain('bg-muted-foreground/30')
+  expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
+  expect(
+    read.mock.calls.filter(([path]) => path.endsWith(`/${reportRound.id}`))
+  ).toHaveLength(1)
+
+  await user.unhover(point)
+  await waitFor(() =>
+    expect(screen.queryByText('Closed-set probability')).not.toBeInTheDocument()
+  )
+  point.focus()
+  expect(await screen.findByText('Closed-set probability')).toBeVisible()
+  expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
+})
+
+it('shows only the basic state for a failed point without a report and does not request detail', async () => {
+  const user = userEvent.setup()
+  const failedRound = {
+    ...failed,
+    id: '8'.repeat(32),
+    kind: 'fingerprint',
+    has_report: false,
+  }
+  const read = vi.spyOn(api, 'get').mockImplementation(async (path) => {
+    if (path.endsWith('/overview')) {
+      return {
+        data: {
+          success: true,
+          data: {
+            items: [
+              {
+                group: failedRound.group,
+                model: failedRound.model,
+                fingerprint: [failedRound],
+                drawing: [],
+                latest: failedRound,
+                latest_report: null,
+                latest_artwork: null,
+                stats: { fingerprint: 1, drawing: 0, total: 1, failed: 1 },
+              },
+            ],
+            next: '',
+            since: failedRound.created_at - 86400,
+            until: failedRound.ended_at,
+            groups: [
+              {
+                group: failedRound.group,
+                models: 1,
+                fingerprint: 1,
+                drawing: 0,
+                total: 1,
+                failed: 1,
+              },
+            ],
+          },
+        },
+      }
+    }
+    if (path.endsWith('/featured')) {
+      return { data: { success: true, data: { items: [], default_id: '' } } }
+    }
+    throw new Error(path)
+  })
+  renderDashboard()
+  const lane = await screen.findByRole('group', {
+    name: 'Fingerprint detection',
+  })
+  const point = within(lane).getByRole('button', { name: /Failed/ })
+
+  await user.hover(point)
+  expect(await screen.findByText('Execution status')).toBeVisible()
+  expect(screen.queryByText('Detection result')).not.toBeInTheDocument()
+  expect(screen.queryByText('Closed-set probability')).not.toBeInTheDocument()
+  expect(screen.queryByText('Usable samples')).not.toBeInTheDocument()
+  expect(
+    read.mock.calls.filter(([path]) => path.endsWith(`/${failedRound.id}`))
+  ).toHaveLength(0)
+})
+
+it('keeps fixed status-light geometry for sparse and overflowing records', async () => {
+  const rounds = Array.from({ length: 21 }, (_, index) => ({
+    ...artwork,
+    id: (index + 1).toString(16).padStart(32, '0'),
+    created_at: artwork.created_at + index,
+    ended_at: artwork.ended_at + index,
+    result: '',
+    has_artwork: false,
+  }))
+  const items = [
+    { model: 'empty-model', fingerprint: [], drawing: [] },
+    {
+      model: 'one-model',
+      fingerprint: [rounds[0]],
+      drawing: rounds.slice(0, 14),
+    },
+    { model: 'full-model', fingerprint: rounds.slice(0, 20), drawing: [] },
+    { model: 'overflow-model', fingerprint: rounds, drawing: [] },
+  ].map((item) => ({
+    group: artwork.group,
+    ...item,
+    latest: item.fingerprint.at(-1) ?? item.drawing.at(-1) ?? null,
+    latest_report: null,
+    latest_artwork: null,
+    stats: {
+      fingerprint: item.fingerprint.length,
+      drawing: item.drawing.length,
+      total: item.fingerprint.length + item.drawing.length,
+      failed: 0,
+    },
+  }))
+  vi.spyOn(api, 'get').mockImplementation(async (path) => {
+    if (path.endsWith('/overview')) {
+      return {
+        data: {
+          success: true,
+          data: {
+            items,
+            next: '',
+            since: artwork.created_at - 86400,
+            until: artwork.ended_at + 30,
+            groups: [
+              {
+                group: artwork.group,
+                models: items.length,
+                fingerprint: 0,
+                drawing: 0,
+                total: 0,
+                completed: 0,
+                failed: 0,
+              },
+            ],
+          },
+        },
+      }
+    }
+    if (path.endsWith('/featured')) {
+      return { data: { success: true, data: { items: [], default_id: '' } } }
+    }
+    throw new Error(path)
+  })
+
+  renderDashboard()
+  const laneFor = async (model: string) => {
+    const card = (await screen.findByRole('heading', { name: model })).closest(
+      '[data-slot="card"]'
+    )
+    if (!card) throw new Error(`Missing card for ${model}`)
+    return within(card as HTMLElement).getByRole('group', {
+      name: 'Fingerprint detection',
+    })
+  }
+
+  const emptyLane = await laneFor('empty-model')
+  expect(within(emptyLane).queryAllByRole('button')).toHaveLength(0)
+  expect(
+    emptyLane.querySelector('[data-slot="status-light-slots"]')?.children
+  ).toHaveLength(20)
+  expect(
+    emptyLane.querySelectorAll('[data-slot="status-light-empty"]')
+  ).toHaveLength(20)
+
+  const oneLane = await laneFor('one-model')
+  expect(within(oneLane).getAllByRole('button')).toHaveLength(1)
+  expect(
+    oneLane.querySelectorAll('[data-slot="status-light-empty"]')
+  ).toHaveLength(19)
+  const oneSlots = oneLane.querySelectorAll(
+    '[data-slot="status-light-slots"] > *'
+  )
+  expect(oneSlots).toHaveLength(20)
+  expect(oneSlots[0]).toHaveClass('w-[7px]', 'h-5', 'rounded-[2px]')
+  expect(oneSlots[0].className).not.toMatch(/\bgrow\b/)
+  expect(oneSlots[0].parentElement).toHaveClass(
+    'w-[216px]',
+    'gap-1',
+    'shrink-0'
+  )
+
+  const oneCard = screen
+    .getByRole('heading', { name: 'one-model' })
+    .closest('[data-slot="card"]') as HTMLElement
+  const drawingLane = within(oneCard).getByRole('group', {
+    name: 'Drawing detection',
+  })
+  expect(
+    within(drawingLane).getAllByRole('button', { name: /Completed/ })
+  ).toHaveLength(14)
+  expect(
+    drawingLane.querySelectorAll('[data-slot="status-light-empty"]')
+  ).toHaveLength(6)
+
+  const fullLane = await laneFor('full-model')
+  expect(within(fullLane).getAllByRole('button')).toHaveLength(20)
+  expect(
+    fullLane.querySelectorAll('[data-slot="status-light-empty"]')
+  ).toHaveLength(0)
+
+  const overflowLane = await laneFor('overflow-model')
+  const overflowPoints = within(overflowLane).getAllByRole('button')
+  expect(overflowPoints).toHaveLength(20)
+  expect(overflowPoints[0].getAttribute('aria-label')).toContain(
+    roundTime(rounds[1].created_at, 'en')
+  )
+  expect(overflowPoints[19].getAttribute('aria-label')).toContain(
+    roundTime(rounds[20].created_at, 'en')
+  )
+})
+
+it('groups cards across pages without duplicate headings and keeps same-named models independent', async () => {
+  const user = userEvent.setup()
+  const sharedA = {
+    ...artwork,
+    id: 'a'.repeat(32),
+    group: 'Group A',
+    model: 'shared-model',
+    kind: 'fingerprint',
+    result: 'scored',
+    has_report: true,
+    has_artwork: false,
+    preset_id: undefined,
+  }
+  const sharedB = {
+    ...artwork,
+    id: 'b'.repeat(32),
+    group: 'Group B',
+    model: 'shared-model',
+  }
+  const addedA = {
+    ...artwork,
+    id: 'c'.repeat(32),
+    group: 'Group A',
+    model: 'new-model',
+  }
+  const item = (
+    group: string,
+    model: string,
+    round: typeof artwork | typeof sharedA
+  ) => ({
+    group,
+    model,
+    fingerprint: round.kind === 'fingerprint' ? [round] : [],
+    drawing: round.kind === 'drawing' ? [round] : [],
+    latest: round,
+    latest_report: round.kind === 'fingerprint' ? round : null,
+    latest_artwork: round.kind === 'drawing' ? round : null,
+    stats: { fingerprint: 1, drawing: 1, total: 1, failed: 0 },
+  })
+  const groupSummaries = [
+    {
+      group: 'Group A',
+      models: 2,
+      fingerprint: 1,
+      drawing: 1,
+      total: 2,
+      completed: 2,
+      failed: 0,
+    },
+    {
+      group: 'Group B',
+      models: 1,
+      fingerprint: 0,
+      drawing: 1,
+      total: 1,
+      completed: 1,
+      failed: 0,
+    },
+  ]
+  vi.spyOn(api, 'get').mockImplementation(async (path, config) => {
+    if (path.endsWith('/overview')) {
+      const params = (config?.params ?? {}) as {
+        cursor?: string
+        group?: string
+      }
+      const page =
+        params.cursor === 'next-page'
+          ? [item('Group A', 'new-model', addedA)]
+          : [
+              item('Group A', 'shared-model', sharedA),
+              item('Group B', 'shared-model', sharedB),
+            ]
+      const items = params.group
+        ? page.filter((entry) => entry.group === params.group)
+        : page
+      return {
+        data: {
+          success: true,
+          data: {
+            items,
+            next: params.cursor === 'next-page' ? '' : 'next-page',
+            since: artwork.created_at - 86400,
+            until: artwork.ended_at,
+            groups: groupSummaries,
+          },
+        },
+      }
+    }
+    if (path.endsWith('/featured')) {
+      return { data: { success: true, data: { items: [], default_id: '' } } }
+    }
+    throw new Error(path)
+  })
+  renderDashboard()
+
+  expect(
+    await screen.findAllByRole('heading', { name: 'shared-model' })
+  ).toHaveLength(2)
+  expect(
+    screen.getAllByRole('heading', { name: 'Group A', level: 2 })
+  ).toHaveLength(1)
+  const groupA = screen.getByRole('region', { name: 'Group A' })
+  const groupB = screen.getByRole('region', { name: 'Group B' })
+  const aDetails = within(groupA).getByRole('button', { name: 'Details' })
+  const bDetails = within(groupB).getByRole('button', { name: 'Details' })
+  await user.click(aDetails)
+  expect(aDetails).toHaveAttribute('aria-expanded', 'true')
+  expect(bDetails).toHaveAttribute('aria-expanded', 'false')
+
+  await user.click(screen.getByRole('button', { name: 'Load more' }))
+  await screen.findByRole('heading', { name: 'new-model' })
+  expect(
+    screen.getAllByRole('heading', { name: 'Group A', level: 2 })
+  ).toHaveLength(1)
+  expect(aDetails).toHaveAttribute('aria-expanded', 'true')
+
+  await user.click(screen.getByRole('button', { name: /Group A.*Models 2/ }))
+  await waitFor(() =>
+    expect(
+      screen.queryByRole('heading', { name: 'Group B', level: 2 })
+    ).not.toBeInTheDocument()
+  )
+  expect(screen.getAllByRole('heading', { name: 'shared-model' })).toHaveLength(
+    1
+  )
+  const slotBoxes = document.querySelectorAll<HTMLElement>(
+    '[data-slot="status-light-slots"]'
+  )
+  expect(slotBoxes.length).toBeGreaterThan(0)
+  for (const box of slotBoxes) {
+    expect(box).toHaveClass('w-[216px]', 'gap-1', 'shrink-0')
+  }
+})
+
+it('derives per-type success badges only from actual recent rounds', async () => {
+  const successRound = (index: number) => ({
+    ...artwork,
+    id: index.toString(16).padStart(32, '0'),
+    created_at: artwork.created_at + index,
+    ended_at: artwork.ended_at + index,
+    result: 'rendered',
+    has_artwork: true,
+  })
+  const failedRound = (index: number) => ({
+    ...failed,
+    id: index.toString(16).padStart(32, '0'),
+    created_at: artwork.created_at + index,
+    ended_at: artwork.ended_at + index,
+  })
+  const runningRound = (index: number) => ({
+    ...artwork,
+    id: index.toString(16).padStart(32, '0'),
+    created_at: artwork.created_at + index,
+    ended_at: artwork.ended_at + index,
+    execution: 'running',
+    result: '',
+    has_artwork: false,
+  })
+  const rounds = {
+    'zero-model': [],
+    'mixed-model': [
+      ...Array.from({ length: 5 }, (_, index) => successRound(index + 1)),
+      ...Array.from({ length: 9 }, (_, index) => failedRound(index + 100)),
+    ],
+    'green-model': Array.from({ length: 3 }, (_, index) =>
+      successRound(index + 200)
+    ),
+    'red-model': Array.from({ length: 2 }, (_, index) =>
+      failedRound(index + 300)
+    ),
+    'active-model': Array.from({ length: 2 }, (_, index) =>
+      runningRound(index + 400)
+    ),
+  }
+  const items = Object.entries(rounds).map(([model, drawing]) => ({
+    group: artwork.group,
+    model,
+    fingerprint: [],
+    drawing,
+    latest: drawing.at(-1) ?? null,
+    latest_report: null,
+    latest_artwork: null,
+    stats: { fingerprint: 999, drawing: 999, total: 999, failed: 999 },
+  }))
+  vi.spyOn(api, 'get').mockImplementation(async (path) => {
+    if (path.endsWith('/overview')) {
+      return {
+        data: {
+          success: true,
+          data: {
+            items,
+            next: '',
+            since: artwork.created_at - 86400,
+            until: artwork.ended_at + 500,
+            groups: [
+              {
+                group: artwork.group,
+                models: items.length,
+                fingerprint: 0,
+                drawing: 19,
+                total: 19,
+                completed: 8,
+                failed: 11,
+              },
+            ],
+          },
+        },
+      }
+    }
+    if (path.endsWith('/featured')) {
+      return { data: { success: true, data: { items: [], default_id: '' } } }
+    }
+    throw new Error(path)
+  })
+  renderDashboard()
+  await screen.findByRole('heading', { name: 'mixed-model' })
+
+  const badgeFor = (model: string, index: number) => {
+    const card = screen
+      .getByRole('heading', { name: model })
+      .closest('[data-slot="card"]') as HTMLElement
+    return card.querySelectorAll<HTMLElement>(
+      '[data-slot="status-count-badge"]'
+    )[index]
+  }
+  expect(badgeFor('zero-model', 1)).toHaveTextContent('0/0')
+  expect(badgeFor('zero-model', 1)).toHaveAttribute('data-tone', 'neutral')
+  expect(badgeFor('mixed-model', 1)).toHaveTextContent('5/14')
+  expect(badgeFor('mixed-model', 1)).toHaveAttribute('data-tone', 'warning')
+  expect(badgeFor('green-model', 1)).toHaveTextContent('3/3')
+  expect(badgeFor('green-model', 1)).toHaveAttribute('data-tone', 'success')
+  expect(badgeFor('red-model', 1)).toHaveTextContent('0/2')
+  expect(badgeFor('red-model', 1)).toHaveAttribute('data-tone', 'danger')
+  expect(badgeFor('active-model', 1)).toHaveTextContent('0/2')
+  expect(badgeFor('active-model', 1)).toHaveAttribute('data-tone', 'info')
+  expect(badgeFor('mixed-model', 1)).not.toHaveTextContent('999')
+})
+
+it('keeps a card expanded through a background refresh', async () => {
+  const user = userEvent.setup()
+  const round = { ...artwork, id: '5'.repeat(32), model: 'expand-model' }
+  vi.spyOn(api, 'get').mockImplementation(async (path) => {
+    if (path.endsWith('/overview')) {
+      return {
+        data: {
+          success: true,
+          data: {
+            items: [
+              {
+                group: round.group,
+                model: round.model,
+                fingerprint: [],
+                drawing: [round],
+                latest: round,
+                latest_report: null,
+                latest_artwork: round,
+                stats: { fingerprint: 0, drawing: 1, total: 1, failed: 0 },
+              },
+            ],
+            next: '',
+            since: round.created_at - 86400,
+            until: round.ended_at,
+            groups: [
+              {
+                group: round.group,
+                models: 1,
+                fingerprint: 0,
+                drawing: 1,
+                total: 1,
+                completed: 1,
+                failed: 0,
+              },
+            ],
+          },
+        },
+      }
+    }
+    if (path.endsWith('/featured')) {
+      return { data: { success: true, data: { items: [], default_id: '' } } }
+    }
+    throw new Error(path)
+  })
+  const { client } = renderDashboard()
+  const card = (
+    await screen.findByRole('heading', { name: 'expand-model' })
+  ).closest('[data-slot="card"]') as HTMLElement
+  const details = within(card).getByRole('button', { name: 'Details' })
+  await user.click(details)
+  expect(details).toHaveAttribute('aria-expanded', 'true')
+  expect(screen.getByText('Last 7 days · Total: 1')).toBeVisible()
+
+  await act(async () => {
+    await client.invalidateQueries()
+  })
+  await waitFor(() =>
+    expect(screen.getByRole('button', { name: 'Details' })).toHaveAttribute(
+      'aria-expanded',
+      'true'
+    )
+  )
+  expect(screen.getByText('Last 7 days · Total: 1')).toBeVisible()
+})
+
+it('shows the on-demand 16:9 drawing summary with history title and cleans previews up', async () => {
+  const user = userEvent.setup()
+  const htmlRound = {
+    ...artwork,
+    id: '6'.repeat(32),
+    model: 'drawing-model',
+    result: 'html',
+    has_artwork: true,
+  }
+  const rasterRound = {
+    ...artwork,
+    id: '7'.repeat(32),
+    model: 'drawing-model',
+    result: 'rendered',
+    has_artwork: true,
+  }
+  const read = vi.spyOn(api, 'get').mockImplementation(async (path) => {
+    if (path.endsWith('/overview')) {
+      return {
+        data: {
+          success: true,
+          data: {
+            items: [
+              {
+                group: artwork.group,
+                model: 'drawing-model',
+                fingerprint: [],
+                drawing: [htmlRound, rasterRound],
+                latest: rasterRound,
+                latest_report: null,
+                latest_artwork: rasterRound,
+                stats: { fingerprint: 0, drawing: 2, total: 2, failed: 0 },
+              },
+            ],
+            next: '',
+            since: artwork.created_at - 86400,
+            until: artwork.ended_at + 500,
+            groups: [
+              {
+                group: artwork.group,
+                models: 1,
+                fingerprint: 0,
+                drawing: 2,
+                total: 2,
+                completed: 2,
+                failed: 0,
+              },
+            ],
+          },
+        },
+      }
+    }
+    if (path.endsWith(`/history/${htmlRound.id}`)) {
+      return {
+        data: {
+          success: true,
+          data: {
+            round: htmlRound,
+            snapshot: {
+              reply:
+                '<!doctype html><html><body><h1>SECRET SOURCE</h1></body></html>',
+              preset_title: 'Custom drawing title',
+              custom_review: true,
+              prompt: 'SECRET PROMPT',
+              elapsed_ms: 1250,
+            },
+          },
+        },
+      }
+    }
+    if (path.endsWith(`/history/${rasterRound.id}`)) {
+      return {
+        data: {
+          success: true,
+          data: {
+            round: rasterRound,
+            snapshot: { elapsed_ms: 2500 },
+          },
+        },
+      }
+    }
+    if (path.endsWith('/artwork')) {
+      return { data: new Blob(['png'], { type: 'image/png' }) }
+    }
+    if (path.endsWith('/featured')) {
+      return { data: { success: true, data: { items: [], default_id: '' } } }
+    }
+    throw new Error(path)
+  })
+  vi.spyOn(URL, 'createObjectURL').mockReturnValue('blob:summary-artwork')
+  vi.spyOn(URL, 'revokeObjectURL').mockImplementation(() => {})
+  renderDashboard()
+
+  const card = (
+    await screen.findByRole('heading', { name: 'drawing-model' })
+  ).closest('[data-slot="card"]') as HTMLElement
+  const lane = within(card).getByRole('group', { name: 'Drawing detection' })
+  const points = within(lane).getAllByRole('button')
+  expect(points).toHaveLength(2)
+  const historyCalls = () =>
+    read.mock.calls.filter(([path]) => path.includes('/history/'))
+  expect(historyCalls()).toHaveLength(0)
+
+  await user.click(within(card).getByRole('button', { name: 'Details' }))
+  expect(screen.getByText('Last 7 days · Total: 2')).toBeVisible()
+  expect(historyCalls()).toHaveLength(0)
+  await user.click(within(card).getByRole('button', { name: 'Details' }))
+
+  await user.hover(points[0])
+  expect(await screen.findByText('Custom drawing title')).toBeVisible()
+  expect(screen.getByText(/Elapsed time.*1.25/)).toBeVisible()
+  expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
+  const frame = screen.getByTitle('Drawing thumbnail')
+  expect(frame).toHaveAttribute(
+    'src',
+    expect.stringContaining('data:text/html')
+  )
+  expect(document.body.textContent).not.toContain('SECRET')
+  expect(
+    historyCalls().filter(([path]) => path.endsWith(`/history/${htmlRound.id}`))
+  ).toHaveLength(1)
+  await user.unhover(points[0])
+  await waitFor(() =>
+    expect(screen.queryByTitle('Drawing thumbnail')).not.toBeInTheDocument()
+  )
+
+  await user.hover(points[1])
+  const image = await screen.findByRole('img', { name: 'Detection artwork' })
+  expect(image).toHaveAttribute('src', 'blob:summary-artwork')
+  expect(image.parentElement).toHaveClass('aspect-video')
+  expect(screen.queryByText('SECRET')).not.toBeInTheDocument()
+  await user.unhover(points[1])
+  await waitFor(() =>
+    expect(
+      screen.queryByRole('img', { name: 'Detection artwork' })
+    ).not.toBeInTheDocument()
+  )
+  expect(URL.revokeObjectURL).toHaveBeenCalledWith('blob:summary-artwork')
+})
+
+describe('featured artwork and the private dashboard', () => {
+  type OverviewRequest = { group?: string; cursor: string }
+  const harbor = {
+    id: 'a'.repeat(32),
+    title: 'Harbor',
+    model: 'studio',
+    group: 'GPT-PRO 企业组',
+    format: 'html',
+    has_cover: false,
+  }
+  const aurora = { ...harbor, id: 'b'.repeat(32), title: 'Aurora' }
+  const gallery = { items: [harbor, aurora], default_id: harbor.id }
+  const original = { ...artwork, result: 'html', has_artwork: false }
+  const stats = { fingerprint: 0, drawing: 1, total: 1, failed: 0 }
+  const target = {
+    group: original.group,
+    model: original.model,
+    latest: original,
+    latest_artwork: original,
+    latest_report: null,
+    drawing: [original],
+    fingerprint: [],
+    stats,
+  }
+  const page = {
+    items: [target],
+    groups: [{ group: original.group, models: 1, ...stats }],
+    next: '',
+    since: original.created_at - 86400,
+    until: original.ended_at,
+  }
+  const selectedAurora = { name: /Aurora.*studio/, current: true }
+
+  beforeEach(() => {
+    useAuthStore.getState().auth.setBundle({
+      access_token: 'test',
+      access_expires_at: 9999999999,
+      token_type: 'Bearer',
+      user: { id: 1, username: 'reader', role: ROLE.USER },
+      session: {
+        sid: 'reader-session',
+        current: true,
+        login_method: 'password',
+        ip: '',
+        user_agent: '',
+        created_at: 1,
+        last_active_at: 1,
+        expires_at: 9999999999,
+      },
+    })
+    vi.stubGlobal(
+      'IntersectionObserver',
+      class {
+        observe: (target: Element) => void
+        constructor(
+          notify: (
+            entries: { target: Element; isIntersecting: boolean }[]
+          ) => void,
+          options?: IntersectionObserverInit
+        ) {
+          this.observe = (target) => {
+            if (!options?.root) notify([{ target, isIntersecting: true }])
+          }
+        }
+        unobserve() {}
+        disconnect() {}
+      }
+    )
+  })
+
+  function renderFeaturedDashboard(
+    responses: {
+      overview?: (params: OverviewRequest) => unknown
+      featured?: () => unknown
+    } = {}
+  ) {
+    const read = vi
+      .spyOn(api, 'get')
+      .mockImplementation(async (path, config) => {
+        let data: unknown
+        if (path.endsWith('/featured')) {
+          data = responses.featured ? await responses.featured() : gallery
+        } else if (path.endsWith('/content')) {
+          const item = gallery.items.find((item) =>
+            path.endsWith(`/${item.id}/content`)
+          )
+          if (!item) throw new Error(path)
+          data = { format: 'html', content: `<html>${item.title}</html>` }
+        } else if (path.endsWith('/overview')) {
+          data = responses.overview
+            ? await responses.overview(config?.params as OverviewRequest)
+            : page
+        } else if (path.endsWith('/presets')) {
+          data = []
+        } else if (path.endsWith('/keys')) {
+          data = { items: [], total: 0 }
+        } else if (path.endsWith('/history')) {
+          data = { items: [original], next: '' }
+        } else if (path.endsWith(`/history/${original.id}`)) {
+          data = {
+            round: original,
+            snapshot: { reply: '<html>Private</html>' },
+          }
+        } else throw new Error(path)
+        return { data: { success: true, data } }
+      })
+    renderDashboard()
+    return read
+  }
+
+  it('keeps the same centered artwork when filtering and loading another page of models', async () => {
+    const user = userEvent.setup()
+    const group = 'narrow-screen-'.repeat(4)
+    const other = {
+      ...target,
+      group,
+      model: 'other',
+      latest: null,
+      latest_artwork: null,
+      drawing: [],
+    }
+    const groups = [...page.groups, { ...stats, group, models: 2 }]
+    const read = renderFeaturedDashboard({
+      overview: (params) => {
+        if (!params.group) return { ...page, groups }
+        if (params.group !== group) throw new Error('Unexpected group')
+        if (!params.cursor) {
+          return { ...page, groups, items: [other], next: 'more' }
+        }
+        return {
+          ...page,
+          groups: [],
+          items: [{ ...other, model: 'next' }],
+        }
+      },
+    })
+    const cards = await screen.findByRole('region', {
+      name: 'Featured artwork',
+    })
+    const groupsNav = await screen.findByRole('navigation', {
+      name: 'Model groups',
+    })
+    expect(
+      cards.compareDocumentPosition(groupsNav) &
+        Node.DOCUMENT_POSITION_FOLLOWING
+    ).toBeTruthy()
+    await user.click(
+      within(cards).getByRole('button', { name: 'Next artwork' })
+    )
+    expect(
+      await within(cards).findByRole('button', selectedAurora)
+    ).toBeVisible()
+    const preview = await within(cards).findByTitle('Drawing thumbnail')
+    const filter = within(groupsNav).getByRole('button', {
+      name: new RegExp(group),
+    })
+    expect(within(filter).getByText(group)).toHaveClass(
+      'truncate',
+      '@4xl:wrap-anywhere'
+    )
+    await user.click(filter)
+    expect(await screen.findByRole('heading', { name: 'other' })).toBeVisible()
+    expect(
+      screen.queryByRole('heading', { name: original.model })
+    ).not.toBeInTheDocument()
+    await user.click(screen.getByRole('button', { name: 'Load more' }))
+    expect(await screen.findByRole('heading', { name: 'next' })).toBeVisible()
+    expect(screen.getByRole('heading', { name: 'other' })).toBeVisible()
+    expect(
+      screen.queryByRole('button', { name: 'Load more' })
+    ).not.toBeInTheDocument()
+    expect(filter).toHaveAttribute('aria-pressed', 'true')
+    expect(screen.queryByText('Polling in progress')).not.toBeInTheDocument()
+    expect(
+      screen.queryByText('Polling interval (minutes)')
+    ).not.toBeInTheDocument()
+    expect(
+      screen.queryByRole('button', { name: 'Drawing prompts' })
+    ).not.toBeInTheDocument()
+    expect(read).toHaveBeenCalledWith(
+      expect.stringMatching(/\/overview$/),
+      expect.objectContaining({ params: { group, cursor: 'more' } })
+    )
+    await user.click(
+      within(groupsNav).getByRole('button', { name: /All model groups/ })
+    )
+    expect(
+      await screen.findByRole('heading', { name: original.model })
+    ).toBeVisible()
+    expect(screen.getByRole('button', selectedAurora)).toBeVisible()
+    expect(within(cards).getByTitle('Drawing thumbnail')).toBe(preview)
+    expect(
+      read.mock.calls.filter(([path]) => path.endsWith('/featured'))
+    ).toHaveLength(1)
+    expect(read).not.toHaveBeenCalledWith(
+      expect.stringContaining('/history/'),
+      expect.anything()
+    )
+  })
+
+  it('keeps the gallery interactive through overview loading, failure, retry and empty results', async () => {
+    const user = userEvent.setup()
+    let fail!: (error: Error) => void
+    const pending = new Promise<never>((_, reject) => {
+      fail = reject
+    })
+    const overview = vi
+      .fn()
+      .mockReturnValueOnce(pending)
+      .mockReturnValue({ ...page, items: [] })
+    renderFeaturedDashboard({ overview })
+    const next = await screen.findByRole('button', { name: 'Next artwork' })
+    expect(screen.getByText('Loading')).toBeVisible()
+    await user.click(next)
+    expect(await screen.findByRole('button', selectedAurora)).toBeVisible()
+    const preview = await screen.findByTitle('Drawing thumbnail')
+    fail(new Error('overview unavailable'))
+    const error = await screen.findByRole('alert')
+    expect(error).toHaveTextContent('Could not load detection history.')
+    expect(screen.getByRole('button', selectedAurora)).toBeVisible()
+    await user.click(within(error).getByRole('button', { name: 'Retry' }))
+    expect(await screen.findByText('No detection records')).toBeVisible()
+    expect(screen.getByTitle('Drawing thumbnail')).toBe(preview)
+  })
+
+  it('keeps private results available during a gallery error and collapses an empty gallery on retry', async () => {
+    const user = userEvent.setup()
+    const featured = vi
+      .fn()
+      .mockRejectedValueOnce(new Error('gallery unavailable'))
+      .mockReturnValue({ items: [], default_id: '' })
+    renderFeaturedDashboard({ featured })
+    const error = await screen.findByRole('alert')
+    expect(error).toHaveTextContent('Could not load featured artwork.')
+    await user.click(screen.getByRole('button', { name: 'Details' }))
+    const latest = await screen.findByRole('button', { name: /Latest artwork/ })
+    expect(latest).toBeEnabled()
+    await user.click(within(error).getByRole('button', { name: 'Retry' }))
+    await waitFor(() => expect(error).not.toBeInTheDocument())
+    await waitFor(() =>
+      expect(screen.queryByRole('status')).not.toBeInTheDocument()
+    )
+    expect(
+      screen.queryByRole('region', { name: 'Featured artwork' })
+    ).not.toBeInTheDocument()
+    expect(latest).toBeVisible()
+  })
+
+  it('stops the featured preview behind dialogs and other tabs, then resumes the same selection', async () => {
+    const user = userEvent.setup()
+    renderFeaturedDashboard()
+    await user.click(
+      await screen.findByRole('button', { name: 'Next artwork' })
+    )
+    const cards = screen.getByRole('region', { name: 'Featured artwork' })
+    expect(
+      await within(cards).findByTitle('Drawing thumbnail')
+    ).toBeInTheDocument()
+    await user.click(screen.getByRole('button', { name: 'Details' }))
+    const latest = screen.getByRole('button', { name: /Latest artwork/ })
+    await user.click(latest)
+    const detail = await screen.findByRole('dialog', { name: original.model })
+    expect(
+      within(detail).getByTitle('Interactive drawing preview')
+    ).toHaveAttribute('srcdoc', expect.stringContaining('Private'))
+    await waitFor(() =>
+      expect(
+        within(cards).queryByTitle('Drawing thumbnail')
+      ).not.toBeInTheDocument()
+    )
+    await user.keyboard('{Escape}')
+    expect(latest).toHaveFocus()
+    const preview = await within(cards).findByTitle('Drawing thumbnail')
+    await user.click(screen.getByRole('tab', { name: 'Drawing detection' }))
+    expect(preview).not.toBeInTheDocument()
+    const history = await screen.findByRole('region', {
+      name: 'Detection history',
+    })
+    expect(
+      await within(history).findByTitle('Drawing thumbnail')
+    ).toHaveAttribute('srcdoc', expect.stringContaining('Private'))
+    await user.click(screen.getByRole('tab', { name: 'All detections' }))
+    expect(await screen.findByRole('button', selectedAurora)).toBeVisible()
+    const resumed = screen.getByRole('region', { name: 'Featured artwork' })
+    const frame =
+      await within(resumed).findByTitle<HTMLIFrameElement>('Drawing thumbnail')
+    expect(decodeURIComponent(frame.src)).toContain('<html>Aurora</html>')
+  })
+})
+
 it('changes the drawing history scope independently of the selected drawing target', async () => {
   const user = userEvent.setup()
+  vi.spyOn(URL, 'createObjectURL').mockReturnValue('blob:history-thumbnail')
+  vi.spyOn(URL, 'revokeObjectURL').mockImplementation(() => {})
   useAuthStore
     .getState()
     .auth.setUser({ id: 1, username: 'tester', role: ROLE.ADMIN })
@@ -460,9 +1602,14 @@ it('changes the drawing history scope independently of the selected drawing targ
     throw new Error(path)
   })
   renderDashboard({ tab: 'drawing' })
+  const row = await screen.findByRole('row', { name: /drawing-model/ })
   expect(
-    await screen.findByRole('button', { name: /drawing-model/ })
+    within(row).getByRole('button', { name: /drawing-model/ })
   ).toBeVisible()
+  expect(await within(row).findByAltText('')).toHaveAttribute(
+    'src',
+    'blob:history-thumbnail'
+  )
   expect(
     screen.getByRole('button', { name: 'Start drawing detection' })
   ).toBeDisabled()
@@ -670,7 +1817,7 @@ it('removes a selected preset from new runs after an administrator disables it',
   expect(post).not.toHaveBeenCalled()
 })
 
-it('uses the current custom title in the picker and the recorded title and check in history detail', async () => {
+it('uses the current custom title in the picker and history list, and the recorded title and check in history detail', async () => {
   const user = userEvent.setup()
   const preset = {
     id: 'solar-eclipse',
@@ -719,8 +1866,14 @@ it('uses the current custom title in the picker and the recorded title and check
   expect(picker).toHaveTextContent(preset.title)
   expect(await screen.findByText(preset.prompt)).toBeVisible()
   const history = screen.getByRole('region', { name: 'Detection history' })
-  expect(within(history).getByText('Solar eclipse')).toBeVisible()
-  expect(within(history).queryByText(preset.title)).not.toBeInTheDocument()
+  expect(within(history).getByText(preset.title)).toBeVisible()
+  expect(within(history).queryByText('Solar eclipse')).not.toBeInTheDocument()
+  expect(
+    within(history).queryByRole('columnheader', { name: 'Type' })
+  ).not.toBeInTheDocument()
+  expect(
+    within(history).getByRole('columnheader', { name: 'Drawing prompt' })
+  ).toBeVisible()
   await user.click(within(history).getByRole('button', { name: 'Details' }))
   const detail = await screen.findByRole('dialog')
   expect(

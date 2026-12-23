@@ -67,17 +67,19 @@ type modelDetectionSampleKey struct{}
 type detectionSampleOptions struct {
 	stream, relaxed bool
 	drawing         bool
+	responses       bool
 	expected        int
 	update          func(string, int)
 }
 
 type modelDetectionSampleCall struct {
-	writer *modelDetectionResponseWriter
-	stream bool
-	target *modelDetectionTarget
-	user   *model.UserBase
-	token  *model.Token
-	prompt string
+	writer    *modelDetectionResponseWriter
+	stream    bool
+	responses bool
+	target    *modelDetectionTarget
+	user      *model.UserBase
+	token     *model.Token
+	prompt    string
 }
 
 // Run the shared middleware and Relay inside a fresh Gin context, with no
@@ -115,6 +117,7 @@ var modelDetectionSampleEngine = sync.OnceValue(func() *gin.Engine {
 		common.SetContextKey(c, constant.ContextKeyModelDetectionTarget, call.target.mapped)
 		common.SetContextKey(c, constant.ContextKeyModelDetectionPrompt, call.prompt)
 		common.SetContextKey(c, constant.ContextKeyModelDetectionStream, call.stream)
+		common.SetContextKey(c, constant.ContextKeyModelDetectionResponses, call.responses)
 		if apiErr := middleware.SetupContextForDetectionChannel(c, call.target.channel, call.target.model, call.target.key, call.target.keyIndex); apiErr != nil {
 			c.AbortWithStatusJSON(http.StatusBadGateway, gin.H{"error": detectionRejected})
 			return
@@ -247,7 +250,7 @@ func runModelDetectionSample(ctx context.Context, user *model.UserBase, token *m
 		writer.diagnostics = &relaycommon.ModelDetectionDiagnostics{Stage: relaycommon.ModelDetectionStageUnknown}
 	}
 	result := modelDetectionSampleResult{diagnostics: writer.diagnostics}
-	call := &modelDetectionSampleCall{writer: writer, user: user, token: token, target: target, prompt: prompt, stream: options.stream}
+	call := &modelDetectionSampleCall{writer: writer, user: user, token: token, target: target, prompt: prompt, stream: options.stream, responses: options.responses}
 	requestBody := dto.GeneralOpenAIRequest{
 		Model:     target.model,
 		Messages:  []dto.Message{{Role: "user", Content: prompt}},
@@ -298,9 +301,10 @@ func runModelDetectionSample(ctx context.Context, user *model.UserBase, token *m
 	default:
 		if options.stream {
 			normalEnd := writer.outcome.EndReason == relaycommon.StreamEndReasonDone || writer.outcome.EndReason == relaycommon.StreamEndReasonEOF
+			unfinished := writer.outcome.ExpectsTerminal && writer.outcome.Response != relaycommon.ResponseOutcomeCompleted
 			if writer.budgetCut && !writer.enough {
 				result.failure = detectionBudgetCut
-			} else if writer.invalid || writer.outcome.HasErrors || writer.outcome.Response == relaycommon.ResponseOutcomeFailed || !normalEnd || (!writer.terminal && !writer.enough) || strings.TrimSpace(result.reply) == "" {
+			} else if writer.invalid || writer.outcome.HasErrors || writer.outcome.Response == relaycommon.ResponseOutcomeFailed || unfinished || !normalEnd || (!writer.terminal && !writer.enough) || strings.TrimSpace(result.reply) == "" {
 				result.failure = detectionIncomplete
 			}
 		} else {

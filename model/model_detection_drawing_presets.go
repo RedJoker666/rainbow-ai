@@ -50,6 +50,25 @@ func NewModelDetectionDrawingPresetVersion() string {
 	return base64.RawURLEncoding.EncodeToString(id[:])
 }
 
+// RequestPrompt returns the exact user message sent to the model for a drawing
+// round. Title and checklist are kept separately in the snapshot for display.
+func (preset ModelDetectionDrawingPreset) RequestPrompt() string {
+	var b strings.Builder
+	b.WriteString(preset.Prompt)
+	if preset.Title != "" {
+		b.WriteString("\n\n题目标题：")
+		b.WriteString(preset.Title)
+	}
+	if len(preset.Checks) > 0 {
+		b.WriteString("\n\n画面核对项：")
+		for _, check := range preset.Checks {
+			b.WriteString("\n- ")
+			b.WriteString(check)
+		}
+	}
+	return b.String()
+}
+
 // ValidContent expects normalized text and a non-nil (possibly empty) checklist.
 func (preset ModelDetectionDrawingPreset) ValidContent() bool {
 	if !utf8.ValidString(preset.Title) || preset.Title == "" || strings.TrimSpace(preset.Title) != preset.Title || utf8.RuneCountInString(preset.Title) > 80 ||
@@ -62,9 +81,9 @@ func (preset ModelDetectionDrawingPreset) ValidContent() bool {
 			return false
 		}
 	}
-	encoded, err := common.Marshal(preset.Prompt)
+	encoded, err := common.Marshal(preset.RequestPrompt())
 	// Reserve up to six JSON bytes for each of the 255 model-name characters,
-	// plus the fixed non-streaming Chat Completions envelope. The relay still
+	// plus the fixed Chat Completions envelope. The relay still
 	// checks the exact final request after channel mapping and overrides.
 	return err == nil && len(encoded)+255*6+128 <= constant.ModelDetectionRequestMaxBytes
 }
