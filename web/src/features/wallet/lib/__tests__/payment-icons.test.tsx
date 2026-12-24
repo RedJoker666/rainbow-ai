@@ -20,6 +20,7 @@ import { render, screen } from '@testing-library/react'
 import { expect, test } from 'vitest'
 
 import { PAYMENT_ICON_COLORS, PAYMENT_TYPES } from '../../constants'
+import { getPaymentMethodBrand } from '../payment-brand'
 import { getPaymentIcon } from '../ui'
 
 test.each([
@@ -48,3 +49,17 @@ test('an admin-configured Simple Icon still resolves through the lazy icon loade
   const title = await screen.findByTitle('Configured Alipay')
   expect(title.closest('svg')).toHaveClass('h-4', 'w-4')
 })
+
+test.each(Object.entries(PAYMENT_ICON_COLORS))(
+  'the %s action uses the same brand color as its icon',
+  (type, color) => {
+    expect(getPaymentMethodBrand(type)).toEqual({ brand: type, color })
+  }
+)
+
+test.each(['community-credits', 'constructor', ''])(
+  'an unrecognized payment type (%s) uses the neutral treatment',
+  (type) => {
+    expect(getPaymentMethodBrand(type)).toEqual({ brand: 'neutral' })
+  }
+)

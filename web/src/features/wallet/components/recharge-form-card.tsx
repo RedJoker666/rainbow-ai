@@ -28,15 +28,10 @@ import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { Skeleton } from '@/components/ui/skeleton'
 import { TitledCard } from '@/components/ui/titled-card'
-import {
-  Tooltip,
-  TooltipContent,
-  TooltipProvider,
-  TooltipTrigger,
-} from '@/components/ui/tooltip'
 import { formatNumber } from '@/lib/format'
 import { cn } from '@/lib/utils'
 
+import { PAYMENT_TYPES } from '../constants'
 import {
   formatCurrency,
   getDiscountLabel,
@@ -52,6 +47,7 @@ import type {
   WaffoPayMethod,
 } from '../types'
 import { CreemProductsSection } from './creem-products-section'
+import { PaymentMethodAction } from './payment-method-action'
 
 interface RechargeFormCardProps {
   topupInfo: TopupInfo | null
@@ -335,6 +331,7 @@ export function RechargeFormCard({
                         getMinTopupAmount(topupInfo)
                       )
                       const disabled = minTopup > topupAmount
+                      const isMethodLoading = paymentLoading === method.type
                       const disabledReason = disabled
                         ? t('Minimum topup amount: {{amount}}', {
                             amount: minTopup,
@@ -344,52 +341,27 @@ export function RechargeFormCard({
                         ? `${t('Minimum:')} ${minTopup}`
                         : undefined
 
-                      const button = (
-                        <Button
+                      return (
+                        <PaymentMethodAction
                           key={method.type}
-                          variant='outline'
-                          onClick={() => onPaymentMethodSelect(method)}
-                          disabled={disabled || !!paymentLoading}
-                          title={disabledReason}
-                          aria-label={
-                            disabledReason
-                              ? `${method.name}. ${disabledReason}`
-                              : method.name
-                          }
-                          className='min-h-14 min-w-0 justify-start gap-2 rounded-lg px-3 py-2 text-left'
-                        >
-                          {paymentLoading === method.type ? (
-                            <Loader2 className='h-4 w-4 animate-spin' />
-                          ) : (
-                            getPaymentIcon(
-                              method.type,
-                              'h-4 w-4',
-                              method.icon,
-                              method.name
-                            )
+                          type={method.type}
+                          name={method.name}
+                          icon={getPaymentIcon(
+                            method.type,
+                            method.type === PAYMENT_TYPES.WAFFO_PANCAKE &&
+                              !method.icon
+                              ? 'size-3.5 sm:size-4.5'
+                              : 'size-7 sm:size-9',
+                            method.icon,
+                            method.name
                           )}
-                          <span className='flex min-w-0 flex-col items-start gap-0.5'>
-                            <span className='max-w-full truncate'>
-                              {method.name}
-                            </span>
-                            {disabledLabel && (
-                              <span className='text-muted-foreground max-w-full truncate text-[11px] leading-4 font-normal'>
-                                {disabledLabel}
-                              </span>
-                            )}
-                          </span>
-                        </Button>
-                      )
-
-                      return disabled ? (
-                        <TooltipProvider key={method.type}>
-                          <Tooltip>
-                            <TooltipTrigger render={button} />
-                            <TooltipContent>{disabledReason}</TooltipContent>
-                          </Tooltip>
-                        </TooltipProvider>
-                      ) : (
-                        button
+                          customIcon={!!method.icon}
+                          onClick={() => onPaymentMethodSelect(method)}
+                          loading={isMethodLoading}
+                          disabled={disabled || !!paymentLoading}
+                          disabledReason={disabledReason}
+                          disabledLabel={disabledLabel}
+                        />
                       )
                     })}
                   </div>
@@ -427,58 +399,32 @@ export function RechargeFormCard({
                           ? `${t('Minimum:')} ${waffoMin}`
                           : undefined
 
-                        let methodIcon = getPaymentIcon('waffo')
-                        if (paymentLoading === loadingKey) {
-                          methodIcon = (
-                            <Loader2 className='h-4 w-4 animate-spin' />
-                          )
-                        } else if (method.icon) {
-                          methodIcon = (
-                            <img
-                              src={method.icon}
-                              alt={method.name}
-                              className='h-4 w-4 object-contain'
-                            />
-                          )
-                        }
-
-                        const button = (
-                          <Button
+                        return (
+                          <PaymentMethodAction
                             key={methodKey}
-                            variant='outline'
-                            onClick={() => onWaffoMethodSelect(method, index)}
-                            disabled={belowMin || !!paymentLoading}
-                            title={disabledReason}
-                            aria-label={
-                              disabledReason
-                                ? `${method.name}. ${disabledReason}`
-                                : method.name
+                            type={PAYMENT_TYPES.WAFFO}
+                            name={method.name}
+                            icon={
+                              method.icon ? (
+                                <img
+                                  src={method.icon}
+                                  alt={method.name}
+                                  className='size-7 object-contain sm:size-9'
+                                />
+                              ) : (
+                                getPaymentIcon(
+                                  PAYMENT_TYPES.WAFFO,
+                                  'size-7 sm:size-9'
+                                )
+                              )
                             }
-                            className='min-h-14 min-w-0 justify-start gap-2 rounded-lg px-3 py-2 text-left'
-                          >
-                            {methodIcon}
-                            <span className='flex min-w-0 flex-col items-start gap-0.5'>
-                              <span className='max-w-full truncate'>
-                                {method.name}
-                              </span>
-                              {disabledLabel && (
-                                <span className='text-muted-foreground max-w-full truncate text-[11px] leading-4 font-normal'>
-                                  {disabledLabel}
-                                </span>
-                              )}
-                            </span>
-                          </Button>
-                        )
-
-                        return belowMin ? (
-                          <TooltipProvider key={methodKey}>
-                            <Tooltip>
-                              <TooltipTrigger render={button} />
-                              <TooltipContent>{disabledReason}</TooltipContent>
-                            </Tooltip>
-                          </TooltipProvider>
-                        ) : (
-                          button
+                            customIcon={!!method.icon}
+                            onClick={() => onWaffoMethodSelect(method, index)}
+                            loading={paymentLoading === loadingKey}
+                            disabled={belowMin || !!paymentLoading}
+                            disabledReason={disabledReason}
+                            disabledLabel={disabledLabel}
+                          />
                         )
                       })}
                     </div>

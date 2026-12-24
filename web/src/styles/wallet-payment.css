@@ -1,0 +1,64 @@
+.wallet-payment-action {
+  --payment-accent: var(--payment-brand-color, var(--muted-foreground));
+  --payment-surface: color-mix(
+    in oklab,
+    var(--payment-accent) 10%,
+    var(--card)
+  );
+  --payment-edge: color-mix(
+    in oklab,
+    var(--payment-accent) 65%,
+    var(--foreground)
+  );
+
+  background-color: var(--payment-surface);
+  border-color: var(--payment-edge);
+  color: var(--card-foreground);
+}
+
+.dark .wallet-payment-action {
+  --payment-surface: color-mix(
+    in oklab,
+    var(--payment-accent) 25%,
+    var(--card)
+  );
+  --payment-edge: color-mix(in oklab, var(--payment-accent) 80%, white);
+}
+
+.dark .wallet-payment-action[data-payment-brand='alipay'] {
+  --payment-surface: #17244e;
+  --payment-edge: var(--payment-accent);
+}
+
+.wallet-payment-action[data-payment-brand='alipay'] > :first-child {
+  color: var(--payment-accent);
+}
+
+.wallet-payment-action:enabled:hover,
+.wallet-payment-action:focus-visible {
+  background-color: color-mix(
+    in oklab,
+    var(--payment-accent) 13%,
+    var(--payment-surface)
+  );
+}
+
+.wallet-payment-action:enabled:active {
+  background-color: color-mix(
+    in oklab,
+    var(--payment-accent) 23%,
+    var(--payment-surface)
+  );
+}
+
+.wallet-payment-action:focus-visible {
+  outline: 2px solid var(--payment-edge);
+  outline-offset: 3px;
+}
+
+.wallet-payment-action:disabled {
+  background-color: color-mix(in oklab, var(--payment-accent) 6%, var(--muted));
+  border-color: color-mix(in oklab, var(--payment-edge) 55%, var(--card));
+  color: var(--muted-foreground);
+  opacity: 1;
+}
