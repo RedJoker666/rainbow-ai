@@ -1,8 +1,15 @@
 import { useInfiniteQuery, useQuery } from '@tanstack/react-query'
-import { ChevronDown, Fingerprint, ImageIcon } from 'lucide-react'
+import {
+  ChevronDown,
+  Fingerprint,
+  ImageIcon,
+  RefreshCw,
+  Star,
+} from 'lucide-react'
 import { useEffect, useMemo, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 
+import { Dialog } from '@/components/dialog'
 import { EmptyState } from '@/components/empty-state'
 import { ErrorState } from '@/components/error-state'
 import { LoadingState } from '@/components/loading-state'
@@ -20,25 +27,31 @@ import {
   HoverCardContent,
   HoverCardTrigger,
 } from '@/components/ui/hover-card'
+import { Input } from '@/components/ui/input'
 import { Progress } from '@/components/ui/progress'
 import { toIntlLocale } from '@/i18n/languages'
 import { formatNumber } from '@/lib/format'
 import { cn } from '@/lib/utils'
 
-import { summarizeDetectionReport } from './detection-summary'
+import { summarizeDetectionReport, verdictLabel } from './detection-summary'
 import { extractDrawingMarkup } from './drawing-markup'
 import { DrawingPreview } from './drawing-preview'
+import { useFeaturedScope } from './featured-api'
+import { StaticCover } from './featured-carousel'
 import { FeaturedGallery } from './featured-gallery'
 import {
   getDetectionDetail,
   getDetectionOverview,
   historyKey,
+  type DetectionDetail,
   type DetectionFilters,
+  type HistoryFilters,
   type DetectionOverview,
   type DetectionRound,
 } from './history-api'
 import { ArtworkImage } from './history-detail'
 import {
+  authorLabel,
   drawingPresetTitle,
   executionLabel,
   failureLabel,
@@ -47,7 +60,11 @@ import {
   roundTone,
 } from './history-presentation'
 
-export type OpenDetectionDetail = (id: string, trigger?: HTMLElement) => void
+export type OpenDetectionDetail = (
+  id: string,
+  trigger?: HTMLElement,
+  filters?: HistoryFilters
+) => void
 
 type StatusCountTone = 'success' | 'danger' | 'info' | 'neutral' | 'warning'
 
@@ -79,6 +96,7 @@ export function DashboardOverview(props: {
   filters: DetectionFilters
   onFilters: (value: DetectionFilters) => void
   onStart: () => void
+  onAnalyze: (item: DetectionOverview, trigger: HTMLElement) => void
   onDetail: OpenDetectionDetail
 }) {
   const { t, i18n } = useTranslation()
@@ -182,15 +200,34 @@ export function DashboardOverview(props: {
   return (
     <div className='@container grid min-w-0 grid-cols-1 gap-4'>
       <FeaturedGallery active={props.active} />
-      <div className='flex min-w-0 flex-col gap-4 @4xl:flex-row @4xl:items-start'>
+      <div className='flex min-w-0 flex-col gap-4'>
+        <div className='flex flex-wrap items-center gap-2'>
+          <Input
+            className='max-w-sm flex-1'
+            type='search'
+            value={props.filters.search ?? ''}
+            aria-label={t('Search models')}
+            placeholder={t('Search models')}
+            onChange={(e) =>
+              props.onFilters({ search: e.target.value || undefined })
+            }
+          />
+          <Button
+            variant='outline'
+            size='icon'
+            aria-label={t('Refresh')}
+            onClick={() => void query.refetch()}
+          >
+            <RefreshCw
+              className={cn(query.isFetching && 'motion-safe:animate-spin')}
+            />
+          </Button>
+        </div>
         {window && (
           <nav
             aria-label={t('Model groups')}
-            className='bg-card ring-foreground/10 flex min-w-0 gap-1 overflow-x-auto rounded-xl p-2 ring-1 @4xl:sticky @4xl:top-1 @4xl:max-h-[75dvh] @4xl:w-52 @4xl:shrink-0 @4xl:flex-col @4xl:overflow-y-auto'
+            className='flex min-w-0 gap-1 overflow-x-auto border-b pb-2'
           >
-            <h2 className='text-muted-foreground hidden px-2 py-1.5 text-xs font-medium @4xl:block'>
-              {t('Model groups')}
-            </h2>
             {groupOptions.map(({ group, models }) => {
               const selected = group === selectedGroup
               const label = group ?? t('All model groups')
@@ -202,7 +239,7 @@ export function DashboardOverview(props: {
                   variant={selected ? 'secondary' : 'ghost'}
                   aria-pressed={selected}
                   aria-label={`${label} · ${t('Models')} ${count}`}
-                  className='max-w-full min-w-0 justify-between gap-2 @4xl:h-auto @4xl:py-2 @4xl:whitespace-normal'
+                  className='shrink-0 gap-2'
                   onClick={() => props.onFilters({ group })}
                 >
                   <span
@@ -287,13 +324,14 @@ export function DashboardOverview(props: {
                       </span>
                     )}
                   </header>
-                  <div className='grid min-w-0 grid-cols-1 items-start gap-3 @4xl:grid-cols-2'>
+                  <div className='bg-card grid min-w-0 grid-cols-1 items-start divide-y overflow-hidden rounded-xl border'>
                     {section.items.map((item) => {
                       const key = JSON.stringify([item.group, item.model])
                       return (
                         <TargetCard
                           key={key}
                           item={item}
+                          onAnalyze={props.onAnalyze}
                           since={window.since}
                           until={window.until}
                           expanded={expanded.has(key)}
@@ -359,6 +397,7 @@ function StatusCountBadge(props: {
 
 function TargetCard(props: {
   item: DetectionOverview
+  onAnalyze: (item: DetectionOverview, trigger: HTMLElement) => void
   since: number
   until: number
   expanded: boolean
@@ -372,22 +411,40 @@ function TargetCard(props: {
   const item = props.item
   const format = (count: number) => formatNumber(count, locale)
   return (
-    <Card className='hover:border-foreground/20 motion-safe:animate-in motion-safe:fade-in-0 motion-safe:slide-in-from-bottom-1 @container/target min-w-0 gap-0 rounded-[14px] border p-3 transition-[border-color,opacity,transform] duration-200 motion-reduce:animate-none motion-reduce:transition-none'>
+    <Card className='hover:bg-muted/25 min-w-0 gap-0 rounded-none px-4 py-4 shadow-none ring-0'>
       <Collapsible
         open={props.expanded}
         onOpenChange={props.onExpandedChange}
         className='min-w-0'
       >
-        <div className='flex min-w-0 items-start gap-2'>
-          <div className='flex min-w-0 flex-1 flex-wrap items-center gap-x-2 gap-y-1'>
-            <h3 className='min-w-0 font-mono text-[15px] leading-5 font-semibold break-all'>
+        <div className='relative grid min-w-0 items-center gap-3 @5xl:grid-cols-[minmax(9rem,1fr)_minmax(16rem,1.25fr)_minmax(16rem,1.25fr)_8rem_2rem]'>
+          <h3 className='text-sm font-semibold break-all'>
+            <button
+              type='button'
+              className='hover:text-primary text-start'
+              onClick={(e) => props.onAnalyze(item, e.currentTarget)}
+            >
               {item.model}
-            </h3>
-            <div className='flex shrink-0 flex-wrap items-center gap-1'>
-              <StatusCountBadge kind='fingerprint' rounds={item.fingerprint} />
-              <StatusCountBadge kind='drawing' rounds={item.drawing} />
-            </div>
-          </div>
+            </button>
+          </h3>
+          {(['fingerprint', 'drawing'] as const).map((kind) => (
+            <HistoryLane
+              key={kind}
+              kind={kind}
+              label={
+                kind === 'fingerprint'
+                  ? t('Fingerprint detection')
+                  : t('Drawing detection')
+              }
+              rounds={item[kind]}
+              activeId={props.activeId}
+              onPointActive={props.onPointActive}
+              onDetail={props.onDetail}
+            />
+          ))}
+          <span className='text-muted-foreground text-xs tabular-nums'>
+            {item.latest ? roundTime(item.latest.created_at, locale) : '—'}
+          </span>
           <CollapsibleTrigger
             aria-label={t('Details')}
             aria-expanded={props.expanded}
@@ -395,36 +452,12 @@ function TargetCard(props: {
               <Button
                 variant='ghost'
                 size='icon-sm'
-                className='text-muted-foreground hover:text-foreground shrink-0'
+                className='absolute top-2 right-3 @5xl:static'
               />
             }
           >
-            <ChevronDown
-              aria-hidden='true'
-              className={cn(
-                'size-4 transition-transform duration-200 motion-reduce:transition-none',
-                props.expanded && 'rotate-180'
-              )}
-            />
+            <ChevronDown className={cn(props.expanded && 'rotate-180')} />
           </CollapsibleTrigger>
-        </div>
-        <div className='mt-2 grid min-w-0 grid-cols-1 gap-1'>
-          <HistoryLane
-            label={t('Fingerprint detection')}
-            code={t('FP')}
-            rounds={item.fingerprint}
-            activeId={props.activeId}
-            onPointActive={props.onPointActive}
-            onDetail={props.onDetail}
-          />
-          <HistoryLane
-            label={t('Drawing detection')}
-            code={t('IQ')}
-            rounds={item.drawing}
-            activeId={props.activeId}
-            onPointActive={props.onPointActive}
-            onDetail={props.onDetail}
-          />
         </div>
         <CollapsibleContent className='overflow-hidden transition-[height] duration-200 motion-reduce:transition-none'>
           <div
@@ -476,7 +509,7 @@ function TargetCard(props: {
 
 function HistoryLane(props: {
   label: string
-  code: string
+  kind: DetectionRound['kind']
   rounds: DetectionRound[]
   activeId: string | null
   onPointActive: (id: string, open: boolean) => void
@@ -489,21 +522,15 @@ function HistoryLane(props: {
   }))
   return (
     <div
-      className='grid min-w-0 grid-cols-[1.75rem_minmax(0,1fr)] items-center gap-1'
+      className='grid min-w-0 grid-cols-[auto_minmax(0,1fr)] items-center gap-1'
       role='group'
       aria-label={props.label}
     >
-      <span
-        className='text-muted-foreground font-mono text-[11px] leading-none'
-        aria-hidden='true'
-        title={props.label}
-      >
-        {props.code}
-      </span>
+      <StatusCountBadge kind={props.kind} rounds={shown} />
       <div className='-mx-1 -my-1 flex min-w-0 overflow-x-auto px-1 py-1'>
         <div
           data-slot='status-light-slots'
-          className='flex w-[216px] shrink-0 gap-1'
+          className='flex w-full min-w-[180px] gap-[3px]'
         >
           {slots.map((slot) =>
             slot.round ? (
@@ -519,7 +546,7 @@ function HistoryLane(props: {
                 key={slot.key}
                 data-slot='status-light-empty'
                 aria-hidden='true'
-                className='bg-muted-foreground/15 dark:bg-muted-foreground/20 block h-5 w-[7px] shrink-0 rounded-[2px]'
+                className='bg-muted-foreground/15 dark:bg-muted-foreground/20 block h-6 min-w-0 flex-1 rounded-[2px]'
               />
             )
           )}
@@ -538,18 +565,8 @@ function HistoryPoint(props: {
   const { t, i18n } = useTranslation()
   const locale = toIntlLocale(i18n.resolvedLanguage || i18n.language)
   const round = props.round
+  const [touch, setTouch] = useState(false)
   const triggerId = `detection-point-${round.id}`
-  const needsDetail =
-    round.kind === 'drawing' ||
-    (round.kind === 'fingerprint' && round.has_report)
-  const detail = useQuery({
-    queryKey: [...historyKey, 'detail', round.id],
-    queryFn: ({ signal }) => getDetectionDetail(round.id, signal),
-    enabled: props.active && needsDetail,
-    retry: false,
-    meta: { errorToast: false },
-  })
-  const summary = summarizeDetectionReport(round, detail.data?.snapshot.report)
   const label = [
     roundTime(round.created_at, locale),
     executionLabel(t, round.execution),
@@ -562,79 +579,139 @@ function HistoryPoint(props: {
     .join(' · ')
   const tone = roundTone(round)
   return (
-    <HoverCard
-      open={props.active}
-      onOpenChange={(open) => props.onActiveChange(round.id, open)}
-      triggerId={triggerId}
-    >
-      <HoverCardTrigger
-        delay={0}
-        closeDelay={0}
-        render={
-          <Button
-            id={triggerId}
-            data-slot='status-light'
-            data-tone={tone}
-            variant='ghost'
-            type='button'
-            aria-label={label}
-            onClick={(event) => props.onDetail(round.id, event.currentTarget)}
-            onKeyDown={(event) => {
-              if (event.key === 'Escape') props.onActiveChange(round.id, false)
-            }}
-            className={cn(
-              'group relative h-5 w-[7px] min-w-[7px] shrink-0 rounded-[2px] border-0 p-0 shadow-none transition-none',
-              'before:absolute before:-inset-x-0.5 before:-inset-y-1 before:content-[""]',
-              'focus-visible:z-10 focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-0'
-            )}
-          >
-            <span
-              data-slot='status-light-body'
-              className={cn(
-                'block h-full w-full rounded-[2px] transition-transform duration-150 group-hover:-translate-y-0.5 group-focus-visible:-translate-y-0.5 group-hover:brightness-110 motion-reduce:transform-none motion-reduce:transition-none',
-                dotColorMap[tone],
-                tone === 'info' && 'motion-safe:animate-pulse'
-              )}
-            />
-          </Button>
-        }
-      />
-      <HoverCardContent
-        side='top'
-        align='start'
-        className='w-80 max-w-[calc(100vw-2rem)] p-3 text-xs'
+    <>
+      {' '}
+      <HoverCard
+        open={props.active && !touch}
+        onOpenChange={(open) => props.onActiveChange(round.id, open)}
+        triggerId={triggerId}
       >
-        <PointSummary
-          round={round}
-          detail={detail}
-          summary={summary}
-          locale={locale}
+        <HoverCardTrigger
+          delay={150}
+          closeDelay={180}
+          render={
+            <Button
+              id={triggerId}
+              data-slot='status-light'
+              data-tone={tone}
+              variant='ghost'
+              type='button'
+              aria-label={label}
+              onClick={(event) => {
+                if (
+                  event.detail &&
+                  window.matchMedia?.('(pointer: coarse)').matches
+                ) {
+                  setTouch(true)
+                  props.onActiveChange(round.id, true)
+                } else props.onDetail(round.id, event.currentTarget)
+              }}
+              onKeyDown={(event) => {
+                if (event.key === 'ArrowRight' || event.key === 'ArrowLeft') {
+                  const points = [
+                    ...(event.currentTarget.parentElement?.querySelectorAll(
+                      'button'
+                    ) ?? []),
+                  ]
+                  points[
+                    points.indexOf(event.currentTarget) +
+                      (event.key === 'ArrowLeft' ? -1 : 1)
+                  ]?.focus()
+                  event.preventDefault()
+                }
+                if (event.key === 'Escape') {
+                  props.onActiveChange(round.id, false)
+                }
+              }}
+              className={cn(
+                'group relative h-6 min-w-0 flex-1 rounded-[2px] border-0 p-0 shadow-none transition-none',
+                'before:absolute before:-inset-x-0.5 before:-inset-y-1 before:content-[""]',
+                'focus-visible:z-10 focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-0'
+              )}
+            >
+              <span
+                data-slot='status-light-body'
+                className={cn(
+                  'block h-full w-full rounded-[2px] transition-transform duration-150 group-hover:-translate-y-0.5 group-focus-visible:-translate-y-0.5 group-hover:brightness-110 motion-reduce:transform-none motion-reduce:transition-none',
+                  dotColorMap[tone],
+                  tone === 'info' && 'motion-safe:animate-pulse'
+                )}
+              />
+            </Button>
+          }
         />
-      </HoverCardContent>
-    </HoverCard>
+        <HoverCardContent
+          side='top'
+          align='start'
+          className={cn(
+            'max-h-[85dvh] max-w-[calc(100vw-2rem)] overflow-auto p-4 text-xs',
+            round.kind === 'drawing' ? 'w-[460px]' : 'w-[420px]'
+          )}
+        >
+          <PointSummary round={round} locale={locale} />
+          <Button
+            size='sm'
+            className='mt-3 w-full'
+            onClick={() =>
+              props.onDetail(
+                round.id,
+                document.querySelector(`#${triggerId}`) ?? undefined
+              )
+            }
+          >
+            {t('Details')}
+          </Button>
+        </HoverCardContent>
+      </HoverCard>
+      {touch && (
+        <Dialog
+          open
+          title={round.model}
+          onOpenChange={(open) => {
+            setTouch(open)
+            props.onActiveChange(round.id, open)
+          }}
+        >
+          <PointSummary round={round} locale={locale} />
+          <Button
+            onClick={() => {
+              setTouch(false)
+              props.onDetail(
+                round.id,
+                document.querySelector(`#${triggerId}`) ?? undefined
+              )
+            }}
+          >
+            {t('Details')}
+          </Button>
+        </Dialog>
+      )}
+    </>
   )
 }
 
-function PointSummary(props: {
-  round: DetectionRound
-  detail: ReturnType<typeof useQuery>
-  summary: ReturnType<typeof summarizeDetectionReport>
-  locale?: string
-}) {
+function PointSummary(props: { round: DetectionRound; locale?: string }) {
   const { t } = useTranslation()
   const round = props.round
-  const detail = props.detail as {
-    data?: {
-      snapshot: {
-        elapsed_ms?: number
-        preset_title?: string
-        custom_review?: boolean
-        reply?: string
-      }
-    }
-    isPending: boolean
-    isError: boolean
-  }
+  const scope = useFeaturedScope()
+  const [coverFailed, setCoverFailed] = useState(false)
+  const cover = scope && !coverFailed ? round.featured_id : undefined
+  const previewHtml =
+    round.kind === 'drawing' &&
+    round.result === 'html' &&
+    round.execution === 'completed' &&
+    round.has_artwork &&
+    !cover
+  const detail = useQuery({
+    queryKey: [...historyKey, 'summary', scope, round.id, previewHtml],
+    queryFn: ({ signal }) =>
+      getDetectionDetail(round.id, signal, undefined, !previewHtml),
+    enabled: round.kind === 'drawing' || round.has_report,
+    staleTime: round.execution === 'completed' ? 30_000 : 0,
+    gcTime: 30_000,
+    retry: false,
+    meta: { errorToast: false },
+  })
   const percent = new Intl.NumberFormat(props.locale, {
     style: 'percent',
     minimumFractionDigits: 0,
@@ -664,10 +741,15 @@ function PointSummary(props: {
           {type}
         </span>
       </p>
+      <p className='mt-2 font-medium'>
+        {round.group} · {authorLabel(t, round)}{' '}
+        {round.featured_id && <Star className='inline size-4 text-amber-500' />}
+      </p>
       <dl className='mt-2 grid grid-cols-2 gap-x-3 gap-y-1.5'>
         <div>
           <dt className='text-muted-foreground'>{t('Detection model')}</dt>
           <dd className='font-mono break-all'>{round.model}</dd>
+          {round.kind === 'fingerprint' && elapsed && <dd>{elapsed}</dd>}
         </div>
         <div>
           <dt className='text-muted-foreground'>{t('Execution status')}</dt>
@@ -681,7 +763,11 @@ function PointSummary(props: {
         )}
         {round.kind === 'fingerprint' && round.has_report && (
           <FingerprintSummary
-            summary={props.summary}
+            target={round.model}
+            summary={summarizeDetectionReport(
+              round,
+              detail.data?.snapshot.report
+            )}
             detail={detail}
             percent={percent}
             score={score}
@@ -695,13 +781,21 @@ function PointSummary(props: {
           detail={detail}
           snapshot={snapshot}
           elapsed={elapsed}
+          cover={cover}
+          onCoverFailure={() => setCoverFailed(true)}
         />
+      )}
+      {detail.isError && (
+        <Button variant='ghost' onClick={() => void detail.refetch()}>
+          {t('Retry')}
+        </Button>
       )}
     </>
   )
 }
 
 function FingerprintSummary(props: {
+  target: string
   summary: ReturnType<typeof summarizeDetectionReport>
   detail: { isPending: boolean; isError: boolean }
   percent: Intl.NumberFormat
@@ -743,13 +837,17 @@ function FingerprintSummary(props: {
         <div className='col-span-2'>
           <dt className='text-muted-foreground'>{t('Candidate similarity')}</dt>
           <dd>
-            <ol className='mt-1 space-y-1'>
+            <p className='my-1 font-medium'>
+              {verdictLabel(t, summary.verdict)} ·{' '}
+              {formatNumber(summary.candidates.length, props.locale)}
+            </p>
+            <ol tabIndex={0} className='mt-1 max-h-40 space-y-1 overflow-auto'>
               {summary.candidates.map((candidate, index) => (
                 <li
                   key={candidate.model}
                   data-top-candidate={index === 0 ? 'true' : undefined}
                   className={cn(
-                    'grid grid-cols-[1rem_minmax(0,1fr)_auto_auto] items-center gap-x-1.5',
+                    'grid min-h-7 grid-cols-[1rem_minmax(0,1fr)_auto_auto] items-center gap-x-1.5',
                     index === 0 && 'font-medium'
                   )}
                 >
@@ -758,12 +856,12 @@ function FingerprintSummary(props: {
                   </span>
                   <span className='flex min-w-0 items-center gap-1'>
                     <span className='truncate'>{candidate.name}</span>
-                    {index === 0 && summary.agreement && (
+                    {candidate.model === props.target && (
                       <span
                         data-slot='detection-agreement'
                         className='text-success shrink-0 font-medium'
                       >
-                        {t('Matches the target model')}
+                        {t('Target')}
                       </span>
                     )}
                   </span>
@@ -808,14 +906,9 @@ function FingerprintSummary(props: {
 function DrawingPointSummary(props: {
   round: DetectionRound
   detail: { isPending: boolean; isError: boolean }
-  snapshot:
-    | {
-        elapsed_ms?: number
-        preset_title?: string
-        custom_review?: boolean
-        reply?: string
-      }
-    | undefined
+  snapshot?: DetectionDetail['snapshot']
+  cover?: string
+  onCoverFailure: () => void
   elapsed: string | null
 }) {
   const { t } = useTranslation()
@@ -837,8 +930,14 @@ function DrawingPointSummary(props: {
       </div>
     )
   }
-  if (round.execution !== 'completed' || (!round.has_artwork && !isHtml)) {
-    return null
+  if (round.execution !== 'completed' || !round.has_artwork) {
+    return (
+      <p>
+        {round.execution === 'completed'
+          ? t('Artwork expired')
+          : executionLabel(t, round.execution)}
+      </p>
+    )
   }
   if (props.detail.isError) {
     return (
@@ -855,11 +954,6 @@ function DrawingPointSummary(props: {
       />
     )
   }
-  if (isHtml && !props.snapshot?.reply) {
-    return (
-      <p className='text-muted-foreground mt-2'>{t('No preview available')}</p>
-    )
-  }
   const title =
     round.preset_id || props.snapshot?.preset_title
       ? drawingPresetTitle(
@@ -869,22 +963,36 @@ function DrawingPointSummary(props: {
           props.snapshot?.custom_review
         )
       : undefined
+  let preview
+  if (!isHtml) {
+    preview = (
+      <ArtworkImage id={round.id} className='h-full w-full object-contain' />
+    )
+  } else if (props.cover) {
+    preview = (
+      <StaticCover id={props.cover} onUnavailable={props.onCoverFailure} />
+    )
+  } else if (props.snapshot?.reply) {
+    preview = (
+      <DrawingPreview
+        mode='card'
+        markup={extractDrawingMarkup(props.snapshot.reply)}
+        technology={props.snapshot.technology}
+        restricted={Boolean(props.snapshot.template_version)}
+      />
+    )
+  } else {
+    preview = (
+      <p role='alert' className='m-auto'>
+        {t('Could not load the artwork preview.')}
+      </p>
+    )
+  }
   return (
     <div className='mt-2 grid gap-1'>
       {title && <p className='text-muted-foreground'>{title}</p>}
-      <div className='relative aspect-video w-full overflow-hidden rounded-[6px] bg-white'>
-        {isHtml ? (
-          <DrawingPreview
-            mode='card'
-            markup={extractDrawingMarkup(props.snapshot?.reply ?? '')}
-            className='size-full rounded-[6px]'
-          />
-        ) : (
-          <ArtworkImage
-            id={round.id}
-            className='h-full w-full object-contain'
-          />
-        )}
+      <div className='bg-muted relative grid aspect-video w-full overflow-hidden rounded-[6px]'>
+        {preview}
       </div>
       {props.elapsed && (
         <p className='text-muted-foreground'>

@@ -3,6 +3,9 @@ package model
 import (
 	"context"
 	"errors"
+	"strings"
+
+	"github.com/QuantumNous/new-api/common"
 
 	"gorm.io/gorm"
 )
@@ -26,8 +29,10 @@ const (
 // ModelDetectionRound stores the server's public snapshot alongside its private owner.
 // HTTP handlers use a separate projection to expose history.
 type ModelDetectionRound struct {
+	Markup        string   `gorm:"-" json:"-"`
 	ID            string   `gorm:"size:32;primaryKey;index:idx_detection_target,priority:5;index:idx_detection_owner,priority:4;index:idx_detection_type,priority:3"`
 	OwnerID       int      `gorm:"not null;index:idx_detection_owner,priority:1"`
+	Source        string   `gorm:"size:16"`
 	Kind          string   `gorm:"size:16;not null;index:idx_detection_target,priority:3;index:idx_detection_owner,priority:2;index:idx_detection_type,priority:1"`
 	TargetGroup   string   `gorm:"size:64;not null;index:idx_detection_target,priority:1"`
 	TargetModel   string   `gorm:"size:255;not null;index:idx_detection_target,priority:2"`
@@ -51,6 +56,12 @@ type ModelDetectionArtwork struct {
 }
 
 type ModelDetectionSummary struct {
+	FeaturedID    string `gorm:"-" json:"featured_id,omitempty"`
+	OwnerID       int    `json:"-"`
+	Source        string `json:"-"`
+	Author        string `json:"author" gorm:"-"`
+	Mine          bool   `json:"mine" gorm:"-"`
+	System        bool   `json:"system" gorm:"-"`
 	ID            string `json:"id"`
 	Kind          string `json:"kind"`
 	TargetGroup   string `json:"group"`
@@ -72,12 +83,14 @@ type ModelDetectionDetail struct {
 }
 
 type ModelDetectionFilter struct {
-	OwnerID int
-	Kind    string
-	Group   string
-	Model   string
-	Status  string
-	Preset  string
+	Search   string
+	Featured bool
+	OwnerID  int
+	Kind     string
+	Group    string
+	Model    string
+	Status   string
+	Preset   string
 }
 
 type ModelDetectionCursor struct {
@@ -85,9 +98,27 @@ type ModelDetectionCursor struct {
 	ID        string `json:"id"`
 }
 
-const detectionSummaryColumns = "id, kind, target_group, target_model, created_at, ended_at, execution, result, failure, preset_id, preset_version, has_report, has_artwork"
+const detectionSummaryColumns = "id, owner_id, source, kind, target_group, target_model, created_at, ended_at, execution, result, failure, preset_id, preset_version, has_report, has_artwork"
 
 func CreateModelDetectionRound(ctx context.Context, round *ModelDetectionRound) error {
+	if round.Source == "" {
+		round.Source = detectionSource(round.Snapshot)
+	}
+	if round.Kind == DetectionFingerprint && round.Execution == DetectionRunning && round.Source != "unknown" {
+		return DB.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+			if err := lockDrawingOwner(tx, round.OwnerID); err != nil {
+				return err
+			}
+			var n int64
+			if err := tx.Model(&DrawingJob{}).Where("owner_id = ? AND ended_at = 0 AND stage <> ?", round.OwnerID, "queued").Count(&n).Error; err != nil {
+				return err
+			}
+			if n != 0 {
+				return ErrDrawingBusy
+			}
+			return tx.Create(round).Error
+		})
+	}
 	return DB.WithContext(ctx).Create(round).Error
 }
 
@@ -113,6 +144,9 @@ func UpdateModelDetectionRoundResult(ctx context.Context, round ModelDetectionRo
 // FinishModelDetectionRound changes an executing round exactly once. The artifact and
 // its public availability flag commit together.
 func FinishModelDetectionRound(ctx context.Context, round ModelDetectionRound, png []byte) (bool, error) {
+	if round.Source == "" || round.Source == "unknown" {
+		round.Source = detectionSource(round.Snapshot)
+	}
 	updated := false
 	err := DB.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		result := tx.Model(&ModelDetectionRound{}).
@@ -121,7 +155,7 @@ func FinishModelDetectionRound(ctx context.Context, round ModelDetectionRound, p
 				"execution": round.Execution, "ended_at": round.EndedAt,
 				"result": round.Result, "failure": round.Failure,
 				"snapshot": round.Snapshot, "verify_until": round.VerifyUntil,
-				"has_report": round.HasReport, "has_artwork": round.HasArtwork || len(png) > 0,
+				"source": round.Source, "has_report": round.HasReport, "has_artwork": round.HasArtwork || len(png) > 0,
 			})
 		if result.Error != nil || result.RowsAffected == 0 {
 			return result.Error
@@ -165,6 +199,12 @@ func DeleteExpiredDetectionArtworks(ctx context.Context, cutoff int64) (int64, e
 			if err := query.Order("created_at, id").Limit(100).Pluck("id", &ids).Error; err != nil || len(ids) == 0 {
 				return err
 			}
+			if err := tx.Where("stream_id IN ?", ids).Delete(&DrawingChunk{}).Error; err != nil {
+				return err
+			}
+			if err := tx.Model(&DrawingJob{}).Where("id IN ?", ids).Updates(map[string]any{"bytes": 0, "lines": 0}).Error; err != nil {
+				return err
+			}
 			if err := tx.Where("round_id IN ?", ids).Delete(&ModelDetectionArtwork{}).Error; err != nil {
 				return err
 			}
@@ -204,7 +244,8 @@ func VerifyModelDetectionRound(ctx context.Context, id string, ownerID int, now 
 
 func GetModelDetectionArtwork(ctx context.Context, id string) ([]byte, error) {
 	var artwork ModelDetectionArtwork
-	err := DB.WithContext(ctx).Where("round_id = ?", id).Take(&artwork).Error
+	completed := DB.Model(&ModelDetectionRound{}).Select("id").Where("id = ? AND kind = ? AND execution = ? AND has_artwork = ?", id, DetectionDrawing, DetectionCompleted, true)
+	err := DB.WithContext(ctx).Where("round_id IN (?)", completed).Take(&artwork).Error
 	return artwork.PNG, err
 }
 
@@ -217,12 +258,16 @@ func DetectionArtworkSources(ctx context.Context, ids []string) ([]ModelDetectio
 		return rounds, images, nil
 	}
 	db := DB.WithContext(ctx)
-	if err := db.Where("id IN ? AND kind = ? AND target_group = ? AND execution = ? AND has_artwork = ?",
-		ids, DetectionDrawing, FeaturedArtworkGroup, DetectionCompleted, true).Find(&rounds).Error; err != nil {
+	if err := db.Where("id IN ? AND kind = ? AND execution = ? AND has_artwork = ?",
+		ids, DetectionDrawing, DetectionCompleted, true).Find(&rounds).Error; err != nil {
 		return nil, nil, err
 	}
 	var rendered []string
-	for _, round := range rounds {
+	for i := range rounds {
+		round := &rounds[i]
+		if err := loadDrawingMarkup(db, round); err != nil {
+			return nil, nil, err
+		}
 		if round.Result == "rendered" {
 			rendered = append(rendered, round.ID)
 		}
@@ -242,7 +287,14 @@ func DetectionArtworkSources(ctx context.Context, ids []string) ([]ModelDetectio
 func modelDetectionQuery(ctx context.Context, filter ModelDetectionFilter) *gorm.DB {
 	query := DB.WithContext(ctx).Model(&ModelDetectionRound{})
 	if filter.OwnerID != 0 {
-		query = query.Where("owner_id = ?", filter.OwnerID)
+		query = query.Where("owner_id = ? AND (source IS NULL OR source <> ?)", filter.OwnerID, DetectionDrawingSitePoll)
+	}
+	if filter.Search != "" {
+		term := strings.NewReplacer("!", "!!", "%", "!%", "_", "!_").Replace(strings.ToLower(filter.Search))
+		query = query.Where("LOWER(target_model) LIKE ? ESCAPE '!'", "%"+term+"%")
+	}
+	if filter.Featured {
+		query = query.Where("id IN (?)", DB.Model(&FeaturedArtwork{}).Select("round_id").Where("published = ?", true))
 	}
 	if filter.Kind != "" {
 		query = query.Where("kind = ?", filter.Kind)
@@ -274,4 +326,147 @@ func ListModelDetectionRounds(ctx context.Context, filter ModelDetectionFilter, 
 
 func IsModelDetectionMissing(err error) bool {
 	return errors.Is(err, gorm.ErrRecordNotFound)
+}
+
+func detectionSource(data LongText) string {
+	var stored struct {
+		Version int
+		Source  string
+	}
+	if data != "" && common.UnmarshalJsonStr(string(data), &stored) == nil && stored.Version >= 2 && (stored.Source == DetectionDrawingManual || stored.Source == DetectionDrawingSitePoll) {
+		return stored.Source
+	}
+	return "unknown"
+}
+
+// Pre-migration drawing rounds kept the source only inside the snapshot.
+func migrateDetectionSources(db *gorm.DB) error {
+	var rows []ModelDetectionRound
+	return db.Select("id", "snapshot").Where("source IS NULL OR source = ?", "").FindInBatches(&rows, 64, func(tx *gorm.DB, _ int) error {
+		bySource := map[string][]string{}
+		for _, row := range rows {
+			source := detectionSource(row.Snapshot)
+			bySource[source] = append(bySource[source], row.ID)
+		}
+		for source, ids := range bySource {
+			if err := tx.Model(&ModelDetectionRound{}).Where("id IN ? AND (source IS NULL OR source = ?)", ids, "").Update("source", source).Error; err != nil {
+				return err
+			}
+		}
+		return nil
+	}).Error
+}
+
+func MaskDetectionAuthor(username string) string {
+	name := []rune(strings.TrimSpace(username))
+	switch len(name) {
+	case 0:
+		return ""
+	case 1:
+		return "***"
+	case 2:
+		return string(name[:1]) + "***"
+	}
+	return string(name[:1]) + "***" + string(name[len(name)-1:])
+}
+
+// Personalize only after fetching the page, never in the shared cache.
+func AttributeDetections(ctx context.Context, viewer int, rows ...*ModelDetectionSummary) error {
+	ids := map[int]bool{}
+	for _, row := range rows {
+		if row != nil && row.Source != DetectionDrawingSitePoll && row.OwnerID > 0 {
+			ids[row.OwnerID] = true
+		}
+	}
+	names := map[int]string{}
+	if len(ids) > 0 {
+		keys := make([]int, 0, len(ids))
+		for id := range ids {
+			keys = append(keys, id)
+		}
+		var users []User
+		if err := DB.WithContext(ctx).Select("id", "username").Where("id IN ?", keys).Find(&users).Error; err != nil {
+			return err
+		}
+		for _, u := range users {
+			names[u.Id] = MaskDetectionAuthor(u.Username)
+		}
+	}
+	for _, row := range rows {
+		if row == nil {
+			continue
+		}
+		row.System = row.Source == DetectionDrawingSitePoll
+		row.Mine = !row.System && viewer > 0 && row.OwnerID == viewer
+		row.Author = ""
+		if !row.System {
+			row.Author = names[row.OwnerID]
+		}
+	}
+	return nil
+}
+
+func DetectionNeighbors(ctx context.Context, row ModelDetectionSummary, filter ModelDetectionFilter) (string, string, error) {
+	filter.Group, filter.Model, filter.Kind = row.TargetGroup, row.TargetModel, row.Kind
+	var older, newer string
+	err := modelDetectionQuery(ctx, filter).Where("created_at < ? OR (created_at = ? AND id < ?)", row.CreatedAt, row.CreatedAt, row.ID).Order("created_at DESC, id DESC").Limit(1).Pluck("id", &older).Error
+	if err != nil {
+		return "", "", err
+	}
+	err = modelDetectionQuery(ctx, filter).Where("created_at > ? OR (created_at = ? AND id > ?)", row.CreatedAt, row.CreatedAt, row.ID).Order("created_at, id").Limit(1).Pluck("id", &newer).Error
+	return older, newer, err
+}
+
+func DrawingWorkCounts(ctx context.Context) (map[string]int64, error) {
+	var rows []struct {
+		PresetID string
+		Total    int64
+	}
+	err := DB.WithContext(ctx).Model(&ModelDetectionRound{}).Where("kind = ? AND execution = ? AND has_artwork = ?", DetectionDrawing, DetectionCompleted, true).Select("preset_id,count(*) AS total").Group("preset_id").Find(&rows).Error
+	counts := make(map[string]int64, len(rows))
+	for _, row := range rows {
+		counts[row.PresetID] = row.Total
+	}
+	return counts, err
+}
+
+func loadDrawingMarkup(db *gorm.DB, round *ModelDetectionRound) error {
+	if !round.HasArtwork || round.Result != "html" {
+		return nil
+	}
+	var meta struct {
+		ContentBytes int64 `json:"content_bytes"`
+	}
+	if common.UnmarshalJsonStr(string(round.Snapshot), &meta) != nil || meta.ContentBytes == 0 {
+		return nil
+	}
+	var err error
+	round.Markup, err = readDrawingBytes(db, round.ID, 0, meta.ContentBytes)
+	return err
+}
+
+func PublishedDrawingIDs(ctx context.Context, rows ...*ModelDetectionSummary) error {
+	var ids []string
+	for _, item := range rows {
+		if item != nil && item.Kind == DetectionDrawing {
+			ids = append(ids, item.ID)
+		}
+	}
+	if len(ids) == 0 {
+		return nil
+	}
+	var entries []FeaturedArtwork
+	if err := DB.WithContext(ctx).Select("id", "round_id").Where("round_id IN ? AND published = ?", ids, true).Find(&entries).Error; err != nil {
+		return err
+	}
+	active := map[string]string{}
+	for _, entry := range entries {
+		active[entry.RoundID] = entry.ID
+	}
+	for _, row := range rows {
+		if row != nil {
+			row.FeaturedID = active[row.ID]
+		}
+	}
+	return nil
 }

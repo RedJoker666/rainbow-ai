@@ -89,6 +89,16 @@ export default defineConfig(({ envMode }) => {
     },
     tools: {
       rspack: {
+        // The sandbox consumes the pinned runtime as text, never as host JS.
+        module: {
+          rules: [
+            {
+              test: /(?:three(?:\.module)?\.min|OrbitControls|RoundedBoxGeometry)\.js$/,
+              resourceQuery: /^\?raw$/,
+              type: 'asset/source',
+            },
+          ],
+        },
         plugins: [
           tanstackRouter({
             target: 'react',

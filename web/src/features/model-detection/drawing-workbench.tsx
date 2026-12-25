@@ -1,10 +1,18 @@
-import { useQuery } from '@tanstack/react-query'
+import { useQuery, useQueryClient } from '@tanstack/react-query'
+import {
+  Bike,
+  Eclipse,
+  TrainFront,
+  Cog,
+  CodeXml,
+  ArrowRight,
+} from 'lucide-react'
 import { useEffect, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 
-import { StatusBadge } from '@/components/status-badge'
+import { CopyButton } from '@/components/copy-button'
 import { Button } from '@/components/ui/button'
-import { Card, CardContent, CardHeader } from '@/components/ui/card'
+import { Input } from '@/components/ui/input'
 import {
   Select,
   SelectContent,
@@ -12,35 +20,212 @@ import {
   SelectTrigger,
   SelectValue,
 } from '@/components/ui/select'
-import { Spinner } from '@/components/ui/spinner'
-
-import { getDetectionKeyModels, getDetectionKeys } from './api'
+import { toIntlLocale } from '@/i18n/languages'
+import { formatNumber } from '@/lib/format'
 import {
-  getDetectionDetail,
-  runDrawing,
-  stopDrawing,
+  getServerErrorSources,
+  getServerErrorStatus,
+} from '@/lib/server-error-message'
+
+import {
+  detectionKeyItems,
+  getDetectionKeyModels,
+  getDetectionKeys,
+} from './api'
+import type { DashboardSearch } from './dashboard-search'
+import { DrawingTask, MyDrawingTasks } from './drawing-tasks'
+import { StaticCover } from './featured-carousel'
+import {
   useDrawingPresets,
+  runDrawing,
+  type DrawingPreset,
 } from './history-api'
-import { ArtworkImage, HtmlArtworkPreview } from './history-detail'
 import {
   drawingPresetTitle,
-  executionLabel,
-  failureLabel,
-  roundTone,
+  drawingReviewEntries,
 } from './history-presentation'
-import { SamplePrompt } from './sample-card'
 
-export function DrawingWorkbench(props: {
+const illustrations: Record<string, [typeof Bike, string]> = {
+  'flamingo-bike': [Bike, 'bg-rose-500/10 text-rose-500'],
+  'solar-eclipse': [Eclipse, 'bg-violet-500/10 text-violet-500'],
+  'metro-transfer': [TrainFront, 'bg-sky-500/10 text-sky-500'],
+  'gear-train': [Cog, 'bg-amber-500/10 text-amber-600'],
+}
+type WorkbenchProps = {
+  search: DashboardSearch
+  onSearch: (patch: Partial<DashboardSearch>) => void
   onComplete: (id: string, trigger: HTMLElement) => void
   onHistoryChanged: () => void
-}) {
+}
+
+export function DrawingWorkbench(props: WorkbenchProps) {
+  const { t, i18n } = useTranslation()
+  const presets = useDrawingPresets()
+  const [term, setTerm] = useState('')
+  const [category, setCategory] = useState('')
+  const items = presets.data ?? []
+  const categories = [
+    ...new Set(
+      items.map((p) => p.category).filter((c): c is string => Boolean(c))
+    ),
+  ]
+  const { challenge, job } = props.search
+  const selected = items.find((p) => p.id === challenge)
+  const back = () => props.onSearch({ challenge: undefined, job: undefined })
+  if (job) {
+    return (
+      <DrawingTask
+        key={job}
+        id={job}
+        onOpen={props.onComplete}
+        onBack={back}
+        onRetry={(id) => props.onSearch({ challenge: id, job: undefined })}
+      />
+    )
+  }
+  if (selected) {
+    return (
+      <Challenge
+        key={selected.id}
+        {...props}
+        selected={selected}
+        refresh={() => void presets.refetch()}
+      />
+    )
+  }
+  const matches = items.filter(
+    (p) =>
+      (!category || p.category === category) &&
+      [p.title, p.prompt, p.category, p.technology].some((v) =>
+        v?.toLowerCase().includes(term.trim().toLowerCase())
+      )
+  )
+  return (
+    <div className='grid min-w-0 grid-cols-1 gap-5'>
+      <MyDrawingTasks open={(job) => props.onSearch({ job })} />
+      <div className='flex flex-wrap items-center gap-2'>
+        <h2 className='mr-auto text-lg font-semibold'>
+          {t('Drawing prompt bank')}
+        </h2>
+        <Input
+          className='max-w-64'
+          type='search'
+          placeholder={t('Search prompts')}
+          aria-label={t('Search prompts')}
+          value={term}
+          onChange={(e) => setTerm(e.target.value)}
+        />
+        {categories.length > 0 && (
+          <Select
+            value={category || 'all'}
+            onValueChange={(v) => setCategory(v === 'all' ? '' : (v ?? ''))}
+          >
+            <SelectTrigger aria-label={t('Category')}>
+              <SelectValue>{category || t('All')}</SelectValue>
+            </SelectTrigger>
+            <SelectContent>
+              <SelectItem value='all'>{t('All')}</SelectItem>
+              {categories.map((c) => (
+                <SelectItem key={c} value={c}>
+                  {c}
+                </SelectItem>
+              ))}
+            </SelectContent>
+          </Select>
+        )}
+      </div>
+      {presets.isPending && <p>{t('Loading')}</p>}
+      {presets.isError && (
+        <Button onClick={() => void presets.refetch()}>{t('Retry')}</Button>
+      )}
+      {presets.isSuccess && !matches.length && <p>{t('No results found')}</p>}
+      <div className='grid min-w-0 gap-4 sm:grid-cols-2 xl:grid-cols-4'>
+        {matches.map((p) => {
+          const [Icon, tone] = illustrations[p.id] ?? [
+            CodeXml,
+            'bg-primary/10 text-primary',
+          ]
+          return (
+            <div
+              key={p.id}
+              className='group bg-card hover:border-primary/40 flex min-w-0 flex-col rounded-xl border p-4 motion-safe:transition-colors'
+            >
+              <button
+                type='button'
+                className='grid flex-1 content-start gap-3 text-start'
+                onClick={() => props.onSearch({ challenge: p.id })}
+              >
+                {!p.cover && (
+                  <span className='flex items-center justify-between'>
+                    <span
+                      className={`grid size-10 place-items-center rounded-xl ${tone}`}
+                    >
+                      <Icon aria-hidden className='size-5' />
+                    </span>
+                    <ArrowRight
+                      aria-hidden
+                      className='text-muted-foreground group-hover:text-primary size-4'
+                    />
+                  </span>
+                )}
+                {p.cover && (
+                  <span className='bg-muted relative aspect-video overflow-hidden rounded-lg'>
+                    <StaticCover id={p.cover} />
+                    <span className='absolute bottom-1 left-1 rounded bg-black/60 px-2 text-xs text-white'>
+                      {t('Example')}
+                    </span>
+                  </span>
+                )}
+                <strong className='text-base break-words'>
+                  {drawingPresetTitle(t, p.id, p.title, p.custom_review)}
+                </strong>
+                <span className='text-muted-foreground line-clamp-4 text-sm whitespace-pre-wrap'>
+                  {p.prompt}
+                </span>
+                {(p.category || p.technology || p.difficulty) && (
+                  <span className='text-muted-foreground text-xs'>
+                    {[p.category, p.technology, p.difficulty]
+                      .filter(Boolean)
+                      .join(' · ')}
+                  </span>
+                )}
+              </button>
+              <Button
+                className='mt-2 justify-start p-0'
+                variant='link'
+                size='sm'
+                onClick={(event) => {
+                  props.onSearch({ preset: p.id })
+                  event.currentTarget
+                    .closest('[data-drawing-panel]')
+                    ?.querySelector('[data-drawing-history]')
+                    ?.scrollIntoView?.({ block: 'start' })
+                }}
+              >
+                {t('Artwork')} ·{' '}
+                {formatNumber(p.works ?? 0, toIntlLocale(i18n.language))}
+              </Button>
+            </div>
+          )
+        })}
+      </div>
+    </div>
+  )
+}
+
+function Challenge(
+  props: WorkbenchProps & { selected: DrawingPreset; refresh: () => void }
+) {
   const { t } = useTranslation()
+  const client = useQueryClient()
   const [keyId, setKeyId] = useState<number>()
   const [model, setModel] = useState('')
-  const [preset, setPreset] = useState('')
-  const [run, setRun] = useState<DrawingRun>()
-  const running = run?.state === 'running'
+  const [running, setRunning] = useState(false)
+  const [error, setError] = useState('')
+  const [confirmed, setConfirmed] = useState(props.selected.input_version)
+  const submission = useRef<string | undefined>(undefined)
   const abortRef = useRef<AbortController | null>(null)
+  useEffect(() => () => abortRef.current?.abort(), [])
   const keysQuery = useQuery({
     queryKey: ['model-detection-keys'],
     queryFn: ({ signal }) => getDetectionKeys(signal),
@@ -51,86 +236,70 @@ export function DrawingWorkbench(props: {
     queryFn: ({ signal }) => getDetectionKeyModels(keyId as number, signal),
     enabled: keyId !== undefined,
   })
-  const presets = useDrawingPresets()
+
   const keys = keysQuery.data?.items ?? []
   const models = modelsQuery.data ?? []
-  const keyItems = keys.map((item) => ({
-    value: String(item.id),
-    label: `${item.name || t('Unnamed key')} · ${item.group || t('Inherited group')}`,
-  }))
-  const selectedKey = keys.find((item) => item.id === keyId)
-  const selectedPreset = presets.isSuccess
-    ? presets.data.find((item) => item.id === preset)
-    : undefined
-  const selectedPrompt =
-    selectedPreset?.request_prompt ?? selectedPreset?.prompt ?? ''
-  const canStart =
-    Boolean(selectedKey) &&
-    models.some((option) => option.value === model) &&
-    !modelsQuery.isError &&
-    !keysQuery.isError &&
-    !presets.isFetching &&
-    Boolean(selectedPreset)
-  useEffect(() => () => abortRef.current?.abort(), [])
-
-  async function start() {
-    if (!canStart || !selectedKey || !selectedPreset || abortRef.current) return
+  const keyItems = detectionKeyItems(keys, t)
+  const preset = props.selected
+  const prompt = preset.request_prompt ?? preset.prompt ?? ''
+  const changed = confirmed !== preset.input_version
+  const start = async () => {
+    if (!keyId || !model || running || abortRef.current) return
     const request = new AbortController()
     abortRef.current = request
-    const prompt = selectedPrompt
-    setRun({ prompt, state: 'running' })
+    setRunning(true)
+    setError('')
     try {
-      let queued: Awaited<ReturnType<typeof runDrawing>>
-      try {
-        queued = await runDrawing(
-          { token_id: selectedKey.id, model, preset: selectedPreset.id },
-          request.signal
-        )
-      } catch {
-        if (!request.signal.aborted) setRun({ prompt, state: 'submit-failed' })
-        return
+      submission.current ??=
+        crypto.randomUUID?.() ??
+        [...crypto.getRandomValues(new Uint8Array(16))]
+          .map((n) => n.toString(16).padStart(2, '0'))
+          .join('')
+      const result = await runDrawing(
+        { token_id: keyId, model, preset: preset.id },
+        request.signal,
+        submission.current,
+        preset.input_version
+      )
+      if (!request.signal.aborted) {
+        void client.invalidateQueries({ queryKey: ['drawing-tasks'] })
+        props.onHistoryChanged()
+        props.onSearch({ job: result.id })
       }
-      if (request.signal.aborted) return
-      setRun({ prompt, state: 'running', id: queued.id })
-      // Allow the ten-minute sample and the server's final status update.
-      for (let i = 0; i < 420; i += 1) {
-        await new Promise<void>((resolve) => {
-          const timer = setTimeout(finish, 1500)
-          function finish() {
-            clearTimeout(timer)
-            request.signal.removeEventListener('abort', finish)
-            resolve()
-          }
-          request.signal.addEventListener('abort', finish)
-        })
-        if (request.signal.aborted) return
-        let detail
-        try {
-          detail = await getDetectionDetail(queued.id, request.signal)
-        } catch {
-          if (request.signal.aborted) return
-          continue
-        }
-        if (request.signal.aborted) return
-        if (detail.round.execution === 'running') continue
-        setRun({ prompt, state: 'terminal', id: queued.id, detail })
-        return
+    } catch (e) {
+      if (!request.signal.aborted) {
+        if (
+          getServerErrorSources(e).some(
+            (source) => source.code === 'detection_busy'
+          )
+        ) {
+          setError(t('A detection is already running or the service is busy.'))
+        } else if (getServerErrorStatus(e) === 409) {
+          props.refresh()
+          setError(t('The prompt changed. Review it before starting.'))
+        } else setError(t('Detection failed'))
       }
-      setRun({ prompt, state: 'monitor-unavailable', id: queued.id })
     } finally {
       abortRef.current = null
-      props.onHistoryChanged()
+      setRunning(false)
     }
   }
-
   return (
-    <section className='grid gap-3' aria-label={t('Drawing detection')}>
-      <p className='text-muted-foreground text-sm'>
-        {t(
-          'Drawing detection sends one request to the selected model. Standard usage charges apply.'
-        )}
-      </p>
-      <div className='grid gap-3 sm:grid-cols-2 lg:grid-cols-[minmax(0,1fr)_minmax(0,1fr)_minmax(0,1fr)_auto] lg:items-end'>
+    <section className='grid min-w-0 grid-cols-1 gap-4 rounded-xl border p-5'>
+      <div className='flex flex-wrap items-center gap-2'>
+        <h2 className='mr-auto text-lg font-semibold'>
+          {drawingPresetTitle(t, preset.id, preset.title, preset.custom_review)}
+        </h2>
+        <Button
+          variant='outline'
+          disabled={running}
+          onClick={() => props.onSearch({ challenge: undefined })}
+        >
+          {t('Change prompt')}
+        </Button>
+      </div>
+      <div className='grid items-end gap-3 sm:grid-cols-[1fr_1fr_auto]'>
+        {' '}
         <div className='grid min-w-0 gap-1.5'>
           <span className='font-medium'>{t('API key')}</span>
           <Select
@@ -140,7 +309,7 @@ export function DrawingWorkbench(props: {
               const next = keys.find((item) => String(item.id) === value)
               setKeyId(next?.id)
               setModel('')
-              setRun(undefined)
+              submission.current = undefined
             }}
             disabled={running || keys.length === 0}
           >
@@ -163,7 +332,7 @@ export function DrawingWorkbench(props: {
             value={model}
             onValueChange={(value) => {
               setModel(value ?? '')
-              setRun(undefined)
+              submission.current = undefined
             }}
             disabled={running || models.length === 0 || modelsQuery.isError}
           >
@@ -179,201 +348,64 @@ export function DrawingWorkbench(props: {
             </SelectContent>
           </Select>
         </div>
-        <div className='grid min-w-0 gap-1.5'>
-          <span className='font-medium'>{t('Drawing prompt')}</span>
-          <Select
-            value={selectedPreset?.id ?? ''}
-            onValueChange={(value) => {
-              setPreset(value ?? '')
-              setRun(undefined)
-            }}
-            disabled={
-              running || !presets.isSuccess || presets.data.length === 0
-            }
-          >
-            <SelectTrigger aria-label={t('Drawing prompt')} className='w-full'>
-              <SelectValue>
-                {selectedPreset
-                  ? drawingPresetTitle(
-                      t,
-                      selectedPreset.id,
-                      selectedPreset.title,
-                      selectedPreset.custom_review
-                    )
-                  : t('Choose a drawing prompt')}
-              </SelectValue>
-            </SelectTrigger>
-            <SelectContent>
-              {presets.data?.map((item) => (
-                <SelectItem key={item.id} value={item.id}>
-                  {drawingPresetTitle(
-                    t,
-                    item.id,
-                    item.title,
-                    item.custom_review
-                  )}
-                </SelectItem>
-              ))}
-            </SelectContent>
-          </Select>
-        </div>
-        {running ? (
-          <Button
-            variant='outline'
-            onClick={() => {
-              if (run?.state === 'running' && run.id) {
-                void stopDrawing(run.id).catch(() => {})
-              }
-              abortRef.current?.abort()
-              setRun({ prompt: run.prompt, state: 'cancelled', id: run.id })
-            }}
-          >
-            {t('Stop detection')}
-          </Button>
-        ) : (
-          <Button disabled={!canStart} onClick={() => void start()}>
-            {t('Start drawing detection')}
-          </Button>
-        )}
+        <Button
+          disabled={
+            running ||
+            changed ||
+            !keys.some((k) => k.id === keyId) ||
+            !models.some((m) => m.value === model) ||
+            keysQuery.isError ||
+            modelsQuery.isError
+          }
+          onClick={() => void start()}
+        >
+          {running ? t('Submitting') : t('Start drawing detection')}
+        </Button>
       </div>
-      {(selectedPrompt || run) && (
-        <DrawingSampleCard
-          selectedPrompt={selectedPrompt}
-          run={run}
-          onDetail={props.onComplete}
-        />
+      <p className='text-muted-foreground text-sm'>
+        {t(
+          'Drawing detection sends one request to the selected model. Standard usage charges apply.'
+        )}{' '}
+        {t('Signed-in users can view saved results. Your username is masked.')}
+      </p>
+      {keysQuery.isSuccess && !keys.length && <p>{t('No API key yet')}</p>}
+      {modelsQuery.isSuccess && !models.length && (
+        <p>{t('No detectable models are available for this API key.')}</p>
       )}
-      {presets.isPending && <p role='status'>{t('Loading')}</p>}
-      {presets.isError && (
-        <div className='flex flex-wrap items-center gap-2 text-sm'>
-          <p role='alert'>{t('Could not load drawing prompts.')}</p>
-          <Button variant='outline' onClick={() => void presets.refetch()}>
-            {t('Retry')}
-          </Button>
-        </div>
+      {(keysQuery.isError || modelsQuery.isError || error) && (
+        <p role='alert'>{error || t('Could not load detection options.')}</p>
       )}
-      {presets.isSuccess && presets.data.length === 0 && (
-        <p className='text-muted-foreground text-sm'>
-          {t('No enabled drawing prompts.')}
-        </p>
+      <p className='whitespace-pre-wrap'>{preset.prompt}</p>
+      {preset.checks.length > 0 && (
+        <section>
+          <h3 className='font-medium'>{t('Visual review checklist')}</h3>
+          <ul className='grid list-disc gap-1 ps-4 text-sm'>
+            {drawingReviewEntries(t, preset.checks, true).map(
+              ({ key, label }) => (
+                <li key={key}>{label}</li>
+              )
+            )}
+          </ul>
+        </section>
       )}
-      {(keysQuery.isError || modelsQuery.isError) && (
-        <p role='alert'>{t('Could not load detection options.')}</p>
+      <div className='bg-muted/40 rounded-lg border p-4'>
+        <h3 className='flex items-center justify-between font-medium'>
+          {t('Prompt sent to the model')}
+          <CopyButton value={prompt} aria-label={t('Copy prompt')} />
+        </h3>
+        <p className='text-sm break-words whitespace-pre-wrap'>{prompt}</p>
+      </div>
+      {changed && (
+        <Button
+          onClick={() => {
+            submission.current = undefined
+            setError('')
+            setConfirmed(preset.input_version)
+          }}
+        >
+          {t('Confirm')}
+        </Button>
       )}
     </section>
-  )
-}
-
-type DrawingRun = { prompt: string } & (
-  | { state: 'running'; id?: string }
-  | { state: 'cancelled'; id?: string }
-  | { state: 'submit-failed' }
-  | { state: 'monitor-unavailable'; id: string }
-  | {
-      state: 'terminal'
-      id: string
-      detail: Awaited<ReturnType<typeof getDetectionDetail>>
-    }
-)
-
-function DrawingSampleCard(props: {
-  selectedPrompt: string
-  run?: DrawingRun
-  onDetail: (id: string, trigger: HTMLElement) => void
-}) {
-  const { t } = useTranslation()
-  const run = props.run
-  const running = run?.state === 'running'
-  const roundID = run && 'id' in run ? run.id : undefined
-  const detail = run?.state === 'terminal' ? run.detail : undefined
-  const round = detail?.round
-  const execution = round?.execution
-  const cancelled = run?.state === 'cancelled' || execution === 'cancelled'
-  const hasArtwork = execution === 'completed' && round?.has_artwork
-  const prompt = detail?.snapshot.prompt || run?.prompt || props.selectedPrompt
-  return (
-    <Card
-      role='region'
-      aria-label={t('Drawing sample')}
-      className='min-w-0 gap-3 rounded-lg'
-    >
-      <CardHeader className='flex flex-row items-center justify-between gap-2'>
-        <h2 className='font-mono text-sm font-semibold'>
-          {t('Drawing sample')}
-        </h2>
-        {cancelled && (
-          <StatusBadge
-            label={t('Cancelled')}
-            variant='warning'
-            copyable={false}
-            role='status'
-          />
-        )}
-        {round && !cancelled && (
-          <StatusBadge
-            label={
-              hasArtwork ? t('Rendered') : executionLabel(t, round.execution)
-            }
-            variant={roundTone(round)}
-            copyable={false}
-            role='status'
-          />
-        )}
-      </CardHeader>
-      <CardContent className='grid min-w-0 gap-3'>
-        {prompt && <SamplePrompt text={prompt} />}
-        <div className='bg-muted/20 grid min-h-44 place-items-center rounded-md border p-4'>
-          {running && (
-            <div
-              role='progressbar'
-              aria-label={t('Drawing in progress…')}
-              className='text-muted-foreground flex items-center gap-2 text-sm'
-            >
-              <Spinner
-                aria-hidden='true'
-                className='text-primary motion-reduce:animate-none'
-              />
-              {t('Drawing in progress…')}
-            </div>
-          )}
-          {execution === 'completed' &&
-            (detail?.snapshot.reply ? (
-              <HtmlArtworkPreview reply={detail.snapshot.reply} />
-            ) : (
-              hasArtwork && roundID && <ArtworkImage id={roundID} />
-            ))}
-          {!run && (
-            <p className='text-muted-foreground text-sm'>{t('Ready')}</p>
-          )}
-          {run?.state === 'submit-failed' && (
-            <p role='alert' className='text-destructive text-sm'>
-              {t('Could not start drawing detection.')}
-            </p>
-          )}
-          {run?.state === 'monitor-unavailable' && (
-            <p role='alert' className='text-muted-foreground text-sm'>
-              {t(
-                'Could not confirm the drawing result. Check the history details.'
-              )}
-            </p>
-          )}
-          {(execution === 'failed' || execution === 'interrupted') && (
-            <p role='alert' className='text-destructive text-sm'>
-              {failureLabel(t, round?.failure ?? execution)}
-            </p>
-          )}
-        </div>
-        {roundID && (
-          <Button
-            variant='outline'
-            size='sm'
-            className='justify-self-end'
-            onClick={(event) => props.onDetail(roundID, event.currentTarget)}
-          >
-            {t('View details')}
-          </Button>
-        )}
-      </CardContent>
-    </Card>
   )
 }

@@ -124,7 +124,7 @@ func GetOptions(c *gin.Context) {
 	optionValues := make(map[string]string)
 	common.OptionMapRWMutex.Lock()
 	for k, v := range common.OptionMap {
-		if k == "theme.frontend" || k == "billing_setting.billing_mode" || k == "billing_setting.billing_expr" || k == "ResendKeyConfigured" || k == model.ModelDetectionSettingsOption || strings.EqualFold(k, model.ModelDetectionDrawingPresetsOption) {
+		if k == "theme.frontend" || k == "billing_setting.billing_mode" || k == "billing_setting.billing_expr" || k == "ResendKeyConfigured" || k == model.ModelDetectionSettingsOption || model.IsDrawingOption(k) {
 			continue
 		}
 		value := common.Interface2String(v)
@@ -229,7 +229,7 @@ func UpdateOption(c *gin.Context) {
 		common.ApiErrorStatus(c, http.StatusBadRequest, common.NewMessage("Invalid parameters"))
 		return
 	}
-	if strings.EqualFold(option.Key, model.ModelDetectionDrawingPresetsOption) {
+	if model.IsDrawingOption(option.Key) {
 		common.ApiErrorT(c, "Use the detection dashboard settings to change this option")
 		return
 	}

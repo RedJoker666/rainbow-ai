@@ -19,12 +19,18 @@ import (
 
 // Keep both gallery projections separate from the private detection snapshot.
 type featuredCard struct {
-	ID       string `json:"id"`
-	Title    string `json:"title"`
-	Model    string `json:"model"`
-	Group    string `json:"group"`
-	Format   string `json:"format"`
-	HasCover bool   `json:"has_cover"`
+	Author    string `json:"author,omitempty"`
+	Mine      bool   `json:"mine,omitempty"`
+	System    bool   `json:"system,omitempty"`
+	PresetID  string `json:"preset_id,omitempty"`
+	Duration  int64  `json:"duration,omitempty"`
+	CreatedAt int64  `json:"created_at,omitempty"`
+	ID        string `json:"id"`
+	Title     string `json:"title"`
+	Model     string `json:"model"`
+	Group     string `json:"group"`
+	Format    string `json:"format"`
+	HasCover  bool   `json:"has_cover"`
 }
 
 type managedFeaturedCard struct {
@@ -88,6 +94,35 @@ func listFeaturedGallery(c *gin.Context, manage bool) {
 		if err != nil {
 			featuredError(c, err)
 			return
+		}
+		if len(cards) > 0 {
+			ids := make([]string, len(cards))
+			for i, card := range cards {
+				ids[i] = card.ID
+			}
+			credits, err := model.FeaturedAttribution(c.Request.Context(), ids)
+			if err != nil {
+				featuredError(c, err)
+				return
+			}
+			refs := make([]*model.ModelDetectionSummary, 0, len(cards))
+			for _, id := range ids {
+				refs = append(refs, credits[id])
+			}
+			if err := model.AttributeDetections(c.Request.Context(), user.Id, refs...); err != nil {
+				featuredError(c, err)
+				return
+			}
+			for i, credit := range refs {
+				if credit == nil {
+					continue
+				}
+				card := &cards[i]
+				card.Author, card.Mine, card.System = credit.Author, credit.Mine, credit.System
+				card.PresetID = credit.PresetID
+				card.CreatedAt = credit.CreatedAt
+				card.Duration = max(0, credit.EndedAt-credit.CreatedAt)
+			}
 		}
 		common.ApiSuccess(c, gin.H{"items": cards, "default_id": defaultID})
 		return
@@ -290,7 +325,12 @@ func PreviewFeaturedArtwork(c *gin.Context) {
 		featuredError(c, model.ErrFeaturedForbidden)
 		return
 	}
-	item, err := featuredCandidate(rounds[0], images[id], user.Id, time.Now().Unix())
+	settings, err := model.ReadDrawingSettings(ctx)
+	if err != nil {
+		detectionHistoryError(c, err)
+		return
+	}
+	item, err := featuredCandidate(rounds[0], images[id], user.Id, time.Now().Unix()-int64(settings.RetentionDays)*86400)
 	if err != nil {
 		featuredError(c, err)
 		return
@@ -322,8 +362,13 @@ func PublishFeaturedArtwork(c *gin.Context) {
 		featuredError(c, model.ErrFeaturedInvalid)
 		return
 	}
+	settings, err := model.ReadDrawingSettings(c.Request.Context())
+	if err != nil {
+		detectionHistoryError(c, err)
+		return
+	}
 	id, err := model.PublishFeaturedArtwork(c.Request.Context(), *revision, roundID, func(round model.ModelDetectionRound, image []byte) (model.FeaturedArtwork, error) {
-		item, err := featuredCandidate(round, image, user.Id, time.Now().Unix())
+		item, err := featuredCandidate(round, image, user.Id, time.Now().Unix()-int64(settings.RetentionDays)*86400)
 		if err != nil {
 			return item, err
 		}

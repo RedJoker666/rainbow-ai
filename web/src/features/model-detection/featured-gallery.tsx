@@ -71,10 +71,7 @@ function FeaturedCollection(props: {
   if (index < 0 && selectedId !== props.defaultId) {
     setSelectedId(props.defaultId)
   }
-  if (!props.active) {
-    if (viewingId) setViewingId('')
-    return null
-  }
+  if (!props.active && viewingId) setViewingId('')
 
   return (
     <>
@@ -83,7 +80,6 @@ function FeaturedCollection(props: {
           <FeaturedCarousel
             index={index}
             items={props.items}
-            enabled={foreground && !viewingId}
             onSelect={setSelectedId}
             onOpen={setViewingId}
           />

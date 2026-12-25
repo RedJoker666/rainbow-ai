@@ -375,11 +375,16 @@ func migrateDB() error {
 		&SystemTaskLock{},
 		&ModelDetectionRound{},
 		&ModelDetectionArtwork{},
+		&DrawingJob{},
+		&DrawingChunk{},
 		&CasbinRule{},
 		&AuthzRole{},
 		&UserAccessToken{},
 	)
 	if err != nil {
+		return err
+	}
+	if err := migrateDetectionSources(DB); err != nil {
 		return err
 	}
 	if err := MigrateFeaturedArtworks(DB); err != nil {

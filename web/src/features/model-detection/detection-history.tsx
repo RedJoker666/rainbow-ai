@@ -1,5 +1,6 @@
 import { useInfiniteQuery } from '@tanstack/react-query'
-import { lazy, Suspense } from 'react'
+import { ChevronDown } from 'lucide-react'
+import { lazy, Suspense, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 
 import { EmptyState } from '@/components/empty-state'
@@ -7,6 +8,12 @@ import { LoadingState } from '@/components/loading-state'
 import { StatusBadge } from '@/components/status-badge'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
+import {
+  Collapsible,
+  CollapsibleContent,
+  CollapsibleTrigger,
+} from '@/components/ui/collapsible'
+import { Input } from '@/components/ui/input'
 import {
   Select,
   SelectContent,
@@ -16,6 +23,7 @@ import {
 } from '@/components/ui/select'
 import { Switch } from '@/components/ui/switch'
 import { useDialogState } from '@/hooks/use-dialog'
+import { useIsMobile } from '@/hooks/use-mobile'
 import { toIntlLocale } from '@/i18n/languages'
 
 import type { OpenDetectionDetail } from './dashboard-overview'
@@ -24,10 +32,13 @@ import {
   getDetectionHistory,
   historyKey,
   type DetectionKind,
+  executionSchema,
+  type DetectionExecution,
   type DrawingPreset,
 } from './history-api'
-import { RoundThumbnail } from './history-detail'
+import { InlineFingerprintDetail, RoundThumbnail } from './history-detail'
 import {
+  authorLabel,
   drawingPresetTitle,
   executionLabel,
   presetLabel,
@@ -40,6 +51,7 @@ const FeaturedManagement = lazy(() => import('./featured-management'))
 const FeaturedPublish = lazy(() => import('./featured-publish'))
 
 export function DetectionHistory(props: {
+  target?: { group: string; model: string }
   kind: DetectionKind
   mine: boolean
   canViewAll?: boolean
@@ -51,7 +63,14 @@ export function DetectionHistory(props: {
 }) {
   const { t, i18n } = useTranslation()
   const locale = toIntlLocale(i18n.resolvedLanguage || i18n.language)
-  const canViewAll = props.canViewAll ?? true
+  const isMobile = useIsMobile()
+  const drawing = props.kind === 'drawing'
+  const compact = isMobile && !drawing
+  const [grid, setGrid] = useState(drawing)
+  const [featured, setFeatured] = useState(false)
+  const [group, setGroup] = useState('')
+  const [model, setModel] = useState('')
+  const [status, setStatus] = useState('')
   const generation = useFeaturedScope(true)
   const canManage =
     props.canViewAll === true && props.kind === 'drawing' && generation !== 0
@@ -59,7 +78,21 @@ export function DetectionHistory(props: {
     generation: number
     roundID?: string
   }>()
-  const scope = props.mine || !canViewAll ? 'mine' : 'all'
+  const scope = props.mine ? 'mine' : 'all'
+  const filters = {
+    ...props.target,
+    ...(group && { group }),
+    ...(model && { model }),
+    ...(status && { status }),
+    ...(featured && { featured }),
+  }
+  const open = (id: string, trigger: HTMLElement) =>
+    props.onDetail(id, trigger, {
+      ...filters,
+      kind: props.kind,
+      scope,
+      ...(props.preset && { preset: props.preset }),
+    })
   const query = useInfiniteQuery({
     queryKey: [
       ...historyKey,
@@ -67,10 +100,18 @@ export function DetectionHistory(props: {
       props.kind,
       scope,
       props.preset,
+      filters,
       ...(canManage ? [generation] : []),
     ],
     queryFn: ({ pageParam, signal }) =>
-      getDetectionHistory(props.kind, scope, props.preset, pageParam, signal),
+      getDetectionHistory(
+        props.kind,
+        scope,
+        props.preset,
+        pageParam,
+        signal,
+        filters
+      ),
     initialPageParam: '',
     getNextPageParam: (page) => page.next || undefined,
   })
@@ -93,7 +134,8 @@ export function DetectionHistory(props: {
   }
   return (
     <section
-      className='grid gap-3 border-t pt-5'
+      data-drawing-history={props.kind === 'drawing' || undefined}
+      className='grid min-w-0 grid-cols-1 gap-3 border-t pt-5'
       aria-label={t('Detection history')}
     >
       <header className='flex flex-wrap items-center justify-between gap-3'>
@@ -128,7 +170,7 @@ export function DetectionHistory(props: {
               </SelectContent>
             </Select>
           )}
-          {canViewAll && (
+          {!props.target && (
             <label className='flex items-center gap-2'>
               <Switch checked={props.mine} onCheckedChange={props.onMine} />
               {t('Only mine')}
@@ -136,6 +178,63 @@ export function DetectionHistory(props: {
           )}
         </div>
       </header>
+      <div className='flex flex-wrap items-center gap-2'>
+        {!props.target && (
+          <>
+            <Input
+              className='w-36'
+              value={group}
+              placeholder={t('Group')}
+              aria-label={t('Group')}
+              onChange={(e) => setGroup(e.target.value)}
+            />
+            <Input
+              className='w-44'
+              value={model}
+              placeholder={t('Model')}
+              aria-label={t('Detection model')}
+              onChange={(e) => setModel(e.target.value)}
+            />
+          </>
+        )}
+        <Select
+          value={status || 'all'}
+          onValueChange={(value) =>
+            setStatus(value === 'all' ? '' : (value ?? ''))
+          }
+        >
+          <SelectTrigger aria-label={t('Status')}>
+            <SelectValue>
+              {status
+                ? executionLabel(t, status as DetectionExecution)
+                : t('All statuses')}
+            </SelectValue>
+          </SelectTrigger>
+          <SelectContent>
+            <SelectItem value='all'>{t('All statuses')}</SelectItem>
+            {executionSchema.options.map((value) => (
+              <SelectItem key={value} value={value}>
+                {executionLabel(t, value)}
+              </SelectItem>
+            ))}
+          </SelectContent>
+        </Select>
+        {props.kind === 'drawing' && (
+          <>
+            <label className='flex items-center gap-2 text-sm'>
+              <Switch checked={featured} onCheckedChange={setFeatured} />
+              {t('Featured artwork')}
+            </label>
+            <Button
+              className='ml-auto'
+              variant='outline'
+              onClick={() => setGrid(!grid)}
+            >
+              {grid ? t('List') : t('Grid')}
+            </Button>
+          </>
+        )}
+      </div>
       {query.isPending && <p role='status'>{t('Loading')}</p>}
       {query.isError && (
         <p role='alert'>{t('Could not load detection history.')}</p>
@@ -143,73 +242,178 @@ export function DetectionHistory(props: {
       {query.isSuccess && items.length === 0 && (
         <EmptyState title={t('No detection records')} />
       )}
-      {items.length > 0 && (
+      {grid && (
+        <div className='grid min-w-0 gap-4 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4'>
+          {items.map((round) => (
+            <div
+              key={round.id}
+              className='bg-card grid min-w-0 content-start gap-2 rounded-xl border p-3 text-sm'
+            >
+              <button
+                className='grid min-w-0 gap-2 text-start'
+                type='button'
+                onClick={(e) => open(round.id, e.currentTarget)}
+              >
+                <div className='bg-muted grid aspect-video place-content-stretch overflow-hidden rounded-lg [&_img]:size-full [&_img]:object-contain'>
+                  {round.has_artwork ? (
+                    <RoundThumbnail round={round} />
+                  ) : (
+                    <span className='m-auto'>
+                      <StatusBadge
+                        copyable={false}
+                        variant={roundTone(round)}
+                        label={executionLabel(t, round.execution)}
+                      />
+                    </span>
+                  )}
+                </div>
+                <strong className='truncate'>
+                  {promptLabels.get(round.preset_id ?? '') ||
+                    (round.preset_id
+                      ? presetLabel(t, round.preset_id)
+                      : round.model)}
+                </strong>
+                <span className='truncate'>
+                  {round.model} · {round.group}
+                </span>
+                <span className='text-muted-foreground text-xs'>
+                  {authorLabel(t, round)} ·{' '}
+                  {roundTime(round.created_at, locale)}
+                </span>
+              </button>
+              {(round.featured_id || round.feature?.featured_id) && (
+                <Badge>{t('In collection')}</Badge>
+              )}
+              {canManage &&
+                round.feature?.eligible &&
+                !round.feature.featured_id &&
+                !round.featured_id && (
+                  <Button
+                    size='sm'
+                    variant='outline'
+                    onClick={() => setEditor({ generation, roundID: round.id })}
+                  >
+                    {t('Set as featured')}
+                  </Button>
+                )}
+            </div>
+          ))}
+        </div>
+      )}
+      {!grid && items.length > 0 && (
         <div className='overflow-x-auto rounded-md border'>
-          <table className='w-full min-w-[42rem] text-sm'>
+          <table
+            className={
+              drawing
+                ? 'w-full min-w-[42rem] text-sm'
+                : 'w-full table-fixed text-sm'
+            }
+          >
             <thead className='bg-muted/50 text-muted-foreground text-xs'>
               <tr>
-                <th scope='col' className='px-3 py-2 text-left font-medium'>
-                  {t('Time')}
-                </th>
+                {!compact && (
+                  <th
+                    scope='col'
+                    className='px-3 py-2 text-left font-medium md:w-1/4'
+                  >
+                    {t('Time')}
+                  </th>
+                )}
                 <th scope='col' className='px-3 py-2 text-left font-medium'>
                   {t('Model')}
                 </th>
-                <th scope='col' className='px-3 py-2 text-left font-medium'>
-                  {t('Artwork')}
-                </th>
-                <th scope='col' className='px-3 py-2 text-left font-medium'>
-                  {t('Drawing prompt')}
-                </th>
-                <th scope='col' className='px-3 py-2 text-left font-medium'>
+                {drawing && (
+                  <>
+                    <th scope='col' className='px-3 py-2 text-left font-medium'>
+                      {t('Artwork')}
+                    </th>
+                    <th scope='col' className='px-3 py-2 text-left font-medium'>
+                      {t('Drawing prompt')}
+                    </th>
+                  </>
+                )}
+                <th
+                  scope='col'
+                  className={
+                    drawing
+                      ? 'px-3 py-2 text-left font-medium'
+                      : 'w-20 px-2 py-2 text-left font-medium md:w-1/5'
+                  }
+                >
                   {t('Status')}
                 </th>
-                <th scope='col' className='px-3 py-2' />
+                <th
+                  scope='col'
+                  className={drawing ? 'px-3 py-2' : 'w-24 md:w-32'}
+                >
+                  <span className='sr-only'>{t('Details')}</span>
+                </th>
               </tr>
             </thead>
-            <tbody className='divide-y'>
-              {items.map((round) => {
-                const timestamp = roundTime(round.created_at, locale)
-                const result = resultLabel(t, round)
-                const feature =
-                  canManage && round.kind === 'drawing'
-                    ? round.feature
-                    : undefined
-                return (
-                  <tr key={round.id} className='align-middle'>
-                    <td className='text-muted-foreground px-3 py-2 whitespace-nowrap'>
-                      {timestamp}
-                    </td>
+
+            {items.map((round) => {
+              const timestamp = roundTime(round.created_at, locale)
+              const scored =
+                !drawing &&
+                round.execution === 'completed' &&
+                round.result === 'scored'
+              const result = resultLabel(t, round)
+              const feature =
+                canManage && round.kind === 'drawing'
+                  ? round.feature
+                  : undefined
+              return (
+                <Collapsible
+                  key={round.id}
+                  render={<tbody />}
+                  className='data-[panel-open]:bg-muted/30 border-t'
+                >
+                  <tr className='align-middle'>
+                    {!compact && (
+                      <td className='text-muted-foreground px-3 py-2 whitespace-nowrap'>
+                        {timestamp}
+                      </td>
+                    )}
                     <td className='px-3 py-2'>
                       <Button
                         variant='link'
-                        className='h-auto min-w-0 justify-start p-0 font-mono break-all'
-                        onClick={(event) =>
-                          props.onDetail(round.id, event.currentTarget)
-                        }
+                        className='h-auto min-w-0 justify-start p-0 text-left font-mono break-all whitespace-normal'
+                        onClick={(event) => open(round.id, event.currentTarget)}
                       >
                         {round.model}
                       </Button>
                       <div className='text-muted-foreground text-xs break-all'>
-                        {round.group}
+                        {round.group} · {authorLabel(t, round)}
                       </div>
+                      {compact && (
+                        <div className='text-muted-foreground text-xs'>
+                          {timestamp}
+                        </div>
+                      )}
                     </td>
-                    <td className='px-3 py-2'>
-                      <RoundThumbnail round={round} width={192} />
-                    </td>
-                    <td className='text-muted-foreground px-3 py-2 text-xs'>
-                      {round.preset_id
-                        ? (promptLabels.get(round.preset_id) ??
-                          presetLabel(t, round.preset_id))
-                        : '—'}
-                    </td>
-                    <td className='px-3 py-2'>
+                    {drawing && (
+                      <>
+                        <td className='px-3 py-2'>
+                          <RoundThumbnail round={round} width={192} />
+                        </td>
+                        <td className='text-muted-foreground px-3 py-2 text-xs'>
+                          {round.preset_id
+                            ? (promptLabels.get(round.preset_id) ??
+                              presetLabel(t, round.preset_id))
+                            : '—'}
+                        </td>
+                      </>
+                    )}
+                    <td className='px-2 py-2'>
                       <span className='flex flex-wrap justify-start gap-1'>
                         <StatusBadge
                           variant={roundTone(round)}
                           copyable={false}
-                          label={executionLabel(t, round.execution)}
+                          label={
+                            scored ? '100%' : executionLabel(t, round.execution)
+                          }
                         />
-                        {result && (
+                        {!scored && result && (
                           <StatusBadge
                             variant={roundTone(round)}
                             copyable={false}
@@ -218,35 +422,62 @@ export function DetectionHistory(props: {
                         )}
                       </span>
                     </td>
-                    <td className='px-3 py-2 text-right'>
-                      {feature?.featured_id && (
+                    <td className='px-1 py-2 text-right md:px-3'>
+                      {(round.featured_id || feature?.featured_id) && (
                         <Badge variant='secondary'>{t('In collection')}</Badge>
                       )}
-                      {feature?.eligible && !feature.featured_id && (
+                      {feature?.eligible &&
+                        !feature.featured_id &&
+                        !round.featured_id && (
+                          <Button
+                            variant='outline'
+                            size='sm'
+                            onClick={() =>
+                              setEditor({ generation, roundID: round.id })
+                            }
+                          >
+                            {t('Set as featured')}
+                          </Button>
+                        )}
+                      {drawing ? (
                         <Button
-                          variant='outline'
+                          variant='ghost'
                           size='sm'
-                          onClick={() =>
-                            setEditor({ generation, roundID: round.id })
+                          onClick={(event) =>
+                            open(round.id, event.currentTarget)
                           }
                         >
-                          {t('Set as featured')}
+                          {t('Details')}
                         </Button>
+                      ) : (
+                        <CollapsibleTrigger
+                          render={<Button variant='ghost' size='sm' />}
+                          className='group/trigger'
+                        >
+                          {t('Details')}
+                          <ChevronDown
+                            aria-hidden='true'
+                            className='group-data-[panel-open]/trigger:rotate-180 motion-safe:transition-transform'
+                          />
+                        </CollapsibleTrigger>
                       )}
-                      <Button
-                        variant='ghost'
-                        size='sm'
-                        onClick={(event) =>
-                          props.onDetail(round.id, event.currentTarget)
-                        }
-                      >
-                        {t('Details')}
-                      </Button>
                     </td>
                   </tr>
-                )
-              })}
-            </tbody>
+                  {!drawing && (
+                    <CollapsibleContent render={<tr />}>
+                      <td
+                        colSpan={compact ? 3 : 4}
+                        className='px-3 pb-4 md:px-5'
+                      >
+                        <div className='bg-card grid min-w-0 grid-cols-1 gap-4 rounded-lg border p-3 md:p-5'>
+                          <InlineFingerprintDetail id={round.id} />
+                        </div>
+                      </td>
+                    </CollapsibleContent>
+                  )}
+                </Collapsible>
+              )
+            })}
           </table>
         </div>
       )}

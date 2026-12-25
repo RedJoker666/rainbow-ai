@@ -65,7 +65,7 @@ describe('summarizeDetectionReport', () => {
     expect(summarizeDetectionReport(round, undefined)).toBeNull()
   })
 
-  it('returns the top three candidates sorted by score with display names', () => {
+  it('returns all candidates sorted by score with display names', () => {
     const summary = summarizeDetectionReport(round, report)
 
     expect(summary).toMatchObject({
@@ -95,6 +95,13 @@ describe('summarizeDetectionReport', () => {
         score: 2.63,
         probability: 0.01,
         similarity: 2.63 / 3.39,
+      },
+      {
+        model: 'd',
+        name: 'd',
+        score: 1.1,
+        probability: null,
+        similarity: 1.1 / 3.39,
       },
     ])
   })

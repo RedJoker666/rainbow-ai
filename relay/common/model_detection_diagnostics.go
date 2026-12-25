@@ -1,5 +1,7 @@
 package common
 
+import "time"
+
 type ModelDetectionStage string
 
 const (
@@ -15,6 +17,11 @@ const (
 // ModelDetectionDiagnostics carries log-only observations for an internal
 // drawing sample. It must not hold upstream error messages or URLs.
 type ModelDetectionDiagnostics struct {
+	TokenBudget    uint
+	MaxBytes       int
+	Idle           time.Duration
+	Activity       func()
+	StreamLimit    bool
 	RequestID      string
 	Stage          ModelDetectionStage
 	UpstreamStatus int // 0 means no HTTP status was observed.

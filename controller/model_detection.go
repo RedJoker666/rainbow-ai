@@ -697,6 +697,10 @@ func executeFingerprint(ctx, parent context.Context, user *model.UserBase, targe
 		TargetGroup: group, TargetModel: name, CreatedAt: now.Unix(),
 		Deadline: now.Add(detectionRoundTimeout + 15*time.Second).Unix(), Execution: model.DetectionRunning,
 	}
+	round.Source = model.DetectionDrawingManual
+	if input.RetryUpstream {
+		round.Source = model.DetectionDrawingSitePoll
+	}
 	snapshot := detectionSnapshot{Version: 1, Options: &input.Options, Samples: make([]detectionSampleSummary, 3), Replies: make([]string, 3)}
 	if input.TokenID > 0 {
 		snapshot.Binding = &detectionRoundBinding{TokenID: input.TokenID, ChannelID: target.channel.Id, ChannelKeyIndex: target.keyIndex}

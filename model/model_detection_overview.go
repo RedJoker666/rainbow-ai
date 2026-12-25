@@ -157,7 +157,7 @@ func listModelDetectionTargets(ctx context.Context, filter ModelDetectionFilter,
 		return cmp.Compare(a.TargetModel, b.TargetModel)
 	}
 	for _, target := range *display {
-		if (filter.Group == "" || target.TargetGroup == filter.Group) && (filter.Model == "" || target.TargetModel == filter.Model) && compare(target, after) > 0 {
+		if (filter.Group == "" || target.TargetGroup == filter.Group) && (filter.Model == "" || target.TargetModel == filter.Model) && strings.Contains(strings.ToLower(target.TargetModel), strings.ToLower(filter.Search)) && compare(target, after) > 0 {
 			targets = append(targets, target)
 		}
 	}
@@ -183,14 +183,18 @@ type ModelDetectionOverviewTotals struct {
 }
 
 // ModelDetectionOverviewTotalsByGroup aggregates across all visible targets, independently of page size.
-func ModelDetectionOverviewTotalsByGroup(ctx context.Context, display *[]ModelDetectionTarget, since, until int64, ownerID int) ([]ModelDetectionOverviewTotals, error) {
+func ModelDetectionOverviewTotalsByGroup(ctx context.Context, display *[]ModelDetectionTarget, since, until int64, ownerID int, search ...string) ([]ModelDetectionOverviewTotals, error) {
+	filter := ModelDetectionFilter{OwnerID: ownerID}
+	if len(search) > 0 {
+		filter.Search = search[0]
+	}
 	groups := make(map[string]*ModelDetectionOverviewTotals)
 	if display == nil || ownerID != 0 {
 		var counts []struct {
 			TargetGroup string
 			Count       int64
 		}
-		targets := modelDetectionQuery(ctx, ModelDetectionFilter{OwnerID: ownerID}).Select("target_group, target_model").Group("target_group, target_model")
+		targets := modelDetectionQuery(ctx, filter).Select("target_group, target_model").Group("target_group, target_model")
 		if err := DB.WithContext(ctx).Table("(?) AS targets", targets).Select("target_group, count(*) AS count").Group("target_group").Scan(&counts).Error; err != nil {
 			return nil, err
 		}
@@ -199,6 +203,9 @@ func ModelDetectionOverviewTotalsByGroup(ctx context.Context, display *[]ModelDe
 		}
 	} else {
 		for _, target := range *display {
+			if !strings.Contains(strings.ToLower(target.TargetModel), strings.ToLower(filter.Search)) {
+				continue
+			}
 			if groups[target.TargetGroup] == nil {
 				groups[target.TargetGroup] = &ModelDetectionOverviewTotals{Group: target.TargetGroup}
 			}
@@ -209,7 +216,7 @@ func ModelDetectionOverviewTotalsByGroup(ctx context.Context, display *[]ModelDe
 		TargetGroup, Kind, Execution string
 		Count                        int64
 	}
-	query := modelDetectionQuery(ctx, ModelDetectionFilter{OwnerID: ownerID}).Where("created_at >= ? AND created_at <= ?", since, until)
+	query := modelDetectionQuery(ctx, filter).Where("created_at >= ? AND created_at <= ?", since, until)
 	if display != nil && ownerID == 0 {
 		query = restrictDetectionTargets(query, *display)
 	}

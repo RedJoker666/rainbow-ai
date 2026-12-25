@@ -34,7 +34,7 @@ export function FeaturedPlayer(props: {
 }) {
   const { t } = useTranslation()
   const scope = useFeaturedScope()
-  const query = useFeaturedContent(props.id, true)
+  const query = useFeaturedContent(props.id, true, props.mode)
   const [readyKey, setReadyKey] = useState<string>()
   const [failedKey, setFailedKey] = useState<string>()
   const card = props.mode === 'card'

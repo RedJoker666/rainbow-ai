@@ -25,7 +25,9 @@ function ModelDetectionRoute() {
       onSearch={(patch) => {
         void navigate({
           search: (previous) => ({ ...previous, ...patch }),
-          replace: !('tab' in patch || patch.round),
+          replace:
+            Boolean(search.round || search.view) ||
+            !('tab' in patch || patch.round || patch.view || patch.challenge),
           resetScroll: false,
         })
       }}

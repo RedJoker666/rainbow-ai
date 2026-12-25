@@ -18,7 +18,7 @@ import { formatNumber } from '@/lib/format'
 import type { DetectionSample } from './api'
 import { failureLabel } from './history-presentation'
 
-function SampleReply(props: { label: string; text: string }) {
+export function SampleReply(props: { label: string; text: string }) {
   const { scrollRef, contentRef } = useStickToBottom({
     initial: 'instant',
     resize: 'instant',
@@ -103,6 +103,7 @@ export function SampleCard(props: {
     failed: [t('Failed'), 'danger'],
     stopped: [t('Stopped'), 'warning'],
   } as const
+  const [expanded, setExpanded] = useState(false)
   const [label, variant] = states[state ?? 'queued']
   const id = `detection-sample-${props.index}`
   const failureText = sample?.failure
@@ -128,12 +129,31 @@ export function SampleCard(props: {
       <CardContent className='flex flex-1 flex-col gap-3'>
         {sample?.prompt && <SamplePrompt text={sample.prompt} />}
         <div className='bg-muted/20 flex min-h-44 flex-1 flex-col rounded-md border'>
-          <h3 className='border-b px-3 py-2 font-mono text-xs font-semibold'>
+          <h3 className='flex items-center gap-1 border-b px-3 py-2 font-mono text-xs font-semibold'>
             {t('Model reply')}
+            {sample?.reply && (
+              <>
+                <Button
+                  variant='ghost'
+                  className='ml-auto'
+                  size='sm'
+                  onClick={() => setExpanded(!expanded)}
+                >
+                  {expanded ? t('Collapse') : t('Expand')}
+                </Button>
+                <CopyButton value={sample.reply} aria-label={t('Copy reply')} />
+              </>
+            )}
           </h3>
-          {sample?.reply ? (
+          {sample?.reply && expanded && (
+            <pre className='p-3 text-xs break-all whitespace-pre-wrap'>
+              {sample.reply}
+            </pre>
+          )}
+          {sample?.reply && !expanded && (
             <SampleReply label={t('Model reply')} text={sample.reply} />
-          ) : (
+          )}
+          {!sample?.reply && (
             <div className='text-muted-foreground relative grid flex-1 place-items-center overflow-hidden p-4 text-center text-sm'>
               <div
                 aria-hidden='true'
@@ -170,9 +190,7 @@ export function SampleCard(props: {
                 ) : (
                   <Radio aria-hidden='true' className='size-5' />
                 )}
-                <span>
-                  {failureText || label}
-                </span>
+                <span>{failureText || label}</span>
               </div>
             </div>
           )}
@@ -221,7 +239,9 @@ export function SampleCard(props: {
           >
             <RefreshCw
               aria-hidden='true'
-              className={props.resampling ? 'motion-safe:animate-spin' : undefined}
+              className={
+                props.resampling ? 'motion-safe:animate-spin' : undefined
+              }
             />
             {props.resampling ? t('Resampling…') : t('Resample')}
           </Button>

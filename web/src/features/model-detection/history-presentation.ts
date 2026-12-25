@@ -2,6 +2,15 @@ import type { TFunction } from 'i18next'
 
 import type { DetectionExecution, DetectionRound } from './history-api'
 
+export function authorLabel(
+  t: TFunction,
+  item: { author?: string; mine?: boolean; system?: boolean }
+) {
+  if (item.system) return t('System detection')
+  const name = item.author || t('Anonymous user')
+  return item.mine ? `${name} · ${t('Me')}` : name
+}
+
 export function executionLabel(t: TFunction, state: DetectionExecution) {
   switch (state) {
     case 'running':
@@ -133,7 +142,13 @@ export function roundTone(round: DetectionRound) {
   if (round.result === 'partial' || round.result === 'awaiting_verification') {
     return 'warning'
   }
-  if (round.has_report || round.has_artwork) return 'success'
+  if (
+    round.execution === 'completed' &&
+    ((round.has_report && round.result === 'scored') ||
+      (round.has_artwork && ['rendered', 'html'].includes(round.result)))
+  ) {
+    return 'success'
+  }
   return 'neutral'
 }
 
@@ -146,6 +161,25 @@ export function roundTime(seconds: number, locale: string | undefined) {
 
 export function failureLabel(t: TFunction, code: string) {
   switch (code) {
+    case 'cancelled':
+      return t('Cancelled')
+    case 'idle_timeout':
+      return t('No response within the idle limit.')
+    case 'transport_failed':
+    case 'stream_interrupted':
+      return t('The upstream connection was interrupted.')
+    case 'missing_terminal':
+      return t('The model did not confirm completion.')
+    case 'invalid_artwork':
+    case 'empty_output':
+      return t('No complete artwork was returned.')
+    case 'event_limit':
+    case 'content_limit':
+      return t('The response exceeded the size limit.')
+    case 'storage_failed':
+      return t('Could not save the artwork.')
+    case 'preset_changed':
+      return t('The prompt changed. Review it before starting.')
     case 'invalid_svg':
       return t('The response did not meet the SVG rules.')
     case 'raster_failed':

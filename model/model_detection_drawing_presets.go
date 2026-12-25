@@ -2,6 +2,7 @@ package model
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/base64"
 	"errors"
 	"slices"
@@ -20,7 +21,15 @@ const (
 	ModelDetectionDrawingPresetLimit   = 32
 )
 
+type DrawingMetadata struct {
+	Category   string `json:"category,omitempty"`
+	Difficulty string `json:"difficulty,omitempty"`
+	Technology string `json:"technology,omitempty"`
+	Cover      string `json:"cover,omitempty"`
+}
+
 type ModelDetectionDrawingPreset struct {
+	DrawingMetadata
 	ID           string   `json:"id"`
 	Version      string   `json:"version"`
 	Title        string   `json:"title"`
@@ -50,27 +59,62 @@ func NewModelDetectionDrawingPresetVersion() string {
 	return base64.RawURLEncoding.EncodeToString(id[:])
 }
 
-// RequestPrompt returns the exact user message sent to the model for a drawing
-// round. Title and checklist are kept separately in the snapshot for display.
-func (preset ModelDetectionDrawingPreset) RequestPrompt() string {
-	var b strings.Builder
-	b.WriteString(preset.Prompt)
-	if preset.Title != "" {
-		b.WriteString("\n\n题目标题：")
-		b.WriteString(preset.Title)
-	}
-	if len(preset.Checks) > 0 {
-		b.WriteString("\n\n画面核对项：")
-		for _, check := range preset.Checks {
-			b.WriteString("\n- ")
-			b.WriteString(check)
+const DrawingTemplateVersion = "3"
+
+var drawingRequirements = map[string]string{
+	"flamingo_pair": "一大一小两只火烈鸟同时骑车。", "tandem_bike": "两只鸟坐在同一辆有前后两个座位的双人自行车上。", "wheel_rotation": "前后车轮随自行车前进连续转动。",
+	"moon_direction": "月球从左向右移动。", "occlusion": "月球在太阳前方遮住日面。", "eclipse_phases": "依次展示初亏、全食和复圆，随后循环。",
+	"track_following": "两列车分别沿直轨和弯轨行驶，车身朝向随轨道变化。", "station_stop": "两车在同一个换乘站先后停稳。", "departure_order": "先到站的车先驶离。",
+	"tooth_counts": "从左到右的齿数分别为 8、16、24。", "opposite_rotation": "左轮顺时针旋转，相邻齿轮旋向相反。", "speed_ratio": "三个齿轮角速度大小之比为 6:3:2。", "seamless_loop": "齿轮保持啮合，循环衔接无跳变。",
+}
+
+func (preset ModelDetectionDrawingPreset) Requirements() []string {
+	checks := slices.Clone(preset.Checks)
+	if !preset.CustomReview {
+		for i, rule := range checks {
+			if text, ok := drawingRequirements[rule]; ok {
+				checks[i] = text
+			}
 		}
 	}
-	return b.String()
+	return checks
+}
+
+func (preset ModelDetectionDrawingPreset) RequestPrompt() string {
+	sections := []string{"题目标题：" + preset.Title, preset.Prompt}
+	if checks := preset.Requirements(); len(checks) > 0 {
+		sections = append(sections, "画面核对项：\n- "+strings.Join(checks, "\n- "))
+	}
+	environment := "运行环境：浏览器隔离画布，支持内联 CSS、JavaScript 和 data 资源。禁止网络请求和外部资源。"
+	switch preset.Technology {
+	case "svg":
+		sections = append(sections, "技术要求：使用内嵌 SVG。")
+	case "canvas":
+		sections = append(sections, "技术要求：使用 Canvas。")
+	case "three":
+		sections = append(sections, "技术要求：使用 Three.js r160。")
+		environment = "运行环境：浏览器隔离画布，已预载 Three.js 0.160.0，直接使用全局 THREE。其余资源全部内嵌，禁止网络请求。"
+	}
+	return strings.Join(append(sections, environment, "交付格式：仅返回一个完整的 HTML 文件，包含所有样式和脚本，加载即可体验。不要附加解释或 Markdown 围栏。"), "\n\n")
+}
+
+func DrawingVersion(value any) string {
+	data, _ := common.Marshal(value)
+	digest := sha256.Sum256(data)
+	return base64.RawURLEncoding.EncodeToString(digest[:])
+}
+
+func (preset ModelDetectionDrawingPreset) InputVersion() string {
+	return DrawingVersion([]string{DrawingTemplateVersion, preset.ID, preset.Version, preset.RequestPrompt()})
 }
 
 // ValidContent expects normalized text and a non-nil (possibly empty) checklist.
 func (preset ModelDetectionDrawingPreset) ValidContent() bool {
+	if !slices.Contains([]string{"", "auto", "svg", "canvas", "three"}, preset.Technology) ||
+		utf8.RuneCountInString(preset.Category) > 40 || utf8.RuneCountInString(preset.Difficulty) > 24 ||
+		(preset.Cover != "" && (len(preset.Cover) != 32 || strings.Trim(preset.Cover, "0123456789abcdef") != "")) {
+		return false
+	}
 	if !utf8.ValidString(preset.Title) || preset.Title == "" || strings.TrimSpace(preset.Title) != preset.Title || utf8.RuneCountInString(preset.Title) > 80 ||
 		!utf8.ValidString(preset.Prompt) || preset.Prompt == "" || strings.TrimSpace(preset.Prompt) != preset.Prompt || len(preset.Prompt) > 4000 ||
 		preset.Checks == nil || len(preset.Checks) > 12 {

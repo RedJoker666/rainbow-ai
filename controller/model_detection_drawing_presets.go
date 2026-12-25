@@ -16,6 +16,7 @@ import (
 )
 
 type drawingPresetInput struct {
+	model.DrawingMetadata
 	ID      string   `json:"id,omitempty"`
 	Title   string   `json:"title"`
 	Prompt  string   `json:"prompt"`
@@ -36,7 +37,20 @@ func GetModelDetectionDrawingPresets(c *gin.Context) {
 		return
 	}
 	c.Header("Cache-Control", "private, no-store")
-	common.ApiSuccess(c, gin.H{"presets": presets})
+	sendManagedDrawingPresets(c, presets)
+}
+
+// Keep the stored identifiers for lossless edits and show their actual wording.
+func sendManagedDrawingPresets(c *gin.Context, presets []model.ModelDetectionDrawingPreset) {
+	type managedPreset struct {
+		model.ModelDetectionDrawingPreset
+		Requirements []string `json:"requirements"`
+	}
+	rows := make([]managedPreset, len(presets))
+	for i, preset := range presets {
+		rows[i] = managedPreset{preset, preset.Requirements()}
+	}
+	common.ApiSuccess(c, gin.H{"presets": rows, "revision": model.DrawingVersion(presets)})
 }
 
 func UpdateModelDetectionDrawingPresets(c *gin.Context) {
@@ -59,6 +73,10 @@ func UpdateModelDetectionDrawingPresets(c *gin.Context) {
 		detectionHistoryError(c, err)
 		return
 	}
+	if revision := c.GetHeader("If-Match"); revision != "" && revision != model.DrawingVersion(current) {
+		c.JSON(http.StatusConflict, gin.H{"code": "preset_changed"})
+		return
+	}
 	byID := make(map[string]model.ModelDetectionDrawingPreset, len(current))
 	for _, preset := range current {
 		byID[preset.ID] = preset
@@ -67,7 +85,7 @@ func UpdateModelDetectionDrawingPresets(c *gin.Context) {
 	enabled := 0
 	for i, input := range inputs {
 		preset := model.ModelDetectionDrawingPreset{
-			ID: input.ID, Title: strings.TrimSpace(input.Title), Prompt: strings.TrimSpace(input.Prompt), Checks: input.Checks, Enabled: *input.Enabled,
+			DrawingMetadata: input.DrawingMetadata, ID: input.ID, Title: strings.TrimSpace(input.Title), Prompt: strings.TrimSpace(input.Prompt), Checks: input.Checks, Enabled: *input.Enabled,
 		}
 		for j, check := range preset.Checks {
 			preset.Checks[j] = strings.TrimSpace(check)
@@ -88,7 +106,8 @@ func UpdateModelDetectionDrawingPresets(c *gin.Context) {
 			}
 			delete(byID, preset.ID)
 			preset.Version, preset.CustomReview = previous.Version, previous.CustomReview
-			if preset.Title != previous.Title || preset.Prompt != previous.Prompt || !slices.Equal(preset.Checks, previous.Checks) {
+			if preset.Technology != previous.Technology || preset.Title != previous.Title || preset.Prompt != previous.Prompt || !slices.Equal(preset.Checks, previous.Checks) {
+				preset.Checks = preset.Requirements()
 				preset.Version, preset.CustomReview = model.NewModelDetectionDrawingPresetVersion(), true
 			}
 		}
@@ -101,16 +120,17 @@ func UpdateModelDetectionDrawingPresets(c *gin.Context) {
 		common.ApiErrorStatus(c, http.StatusBadRequest, common.NewMessage("Invalid parameters"))
 		return
 	}
-	data, err := common.Marshal(presets)
-	if err == nil {
-		err = model.UpdateOptionsBulk(map[string]string{model.ModelDetectionDrawingPresetsOption: string(data)})
+	err = model.SaveDrawingOption(c.Request.Context(), model.ModelDetectionDrawingPresetsOption, current, presets)
+	if err == model.ErrDrawingConflict {
+		c.JSON(http.StatusConflict, gin.H{"code": "preset_changed"})
+		return
 	}
 	if err != nil {
 		detectionHistoryError(c, err)
 		return
 	}
 	recordManageAudit(c, "model_detection.drawing_presets.update", map[string]any{"preset_count": len(presets), "enabled_count": enabled})
-	common.ApiSuccess(c, gin.H{"presets": presets})
+	sendManagedDrawingPresets(c, presets)
 }
 
 func decodeDrawingPresetInputs(c *gin.Context) ([]drawingPresetInput, bool) {
@@ -135,6 +155,14 @@ func decodeDrawingPresetInputs(c *gin.Context) ([]drawingPresetInput, bool) {
 			return nil, false
 		}
 		want := 4
+		for _, name := range []string{"category", "technology", "difficulty", "cover"} {
+			if value, present := fields[name]; present {
+				if common.GetJsonType(value) != "string" {
+					return nil, false
+				}
+				want++
+			}
+		}
 		if id, exists := fields["id"]; exists {
 			if common.GetJsonType(id) != "string" {
 				return nil, false
@@ -147,4 +175,21 @@ func decodeDrawingPresetInputs(c *gin.Context) ([]drawingPresetInput, bool) {
 		}
 	}
 	return inputs, true
+}
+
+func PreviewDrawingPrompt(c *gin.Context) {
+	_, admin, ok := detectionHistoryViewer(c)
+	if !ok {
+		return
+	}
+	if !admin || drawingPresetOriginProtection.Check(c.Request) != nil {
+		c.AbortWithStatus(http.StatusForbidden)
+		return
+	}
+	var preset model.ModelDetectionDrawingPreset
+	if common.DecodeJsonBody(http.MaxBytesReader(c.Writer, c.Request.Body, 32<<10), &preset) != nil || !preset.ValidContent() {
+		c.AbortWithStatus(http.StatusBadRequest)
+		return
+	}
+	common.ApiSuccess(c, gin.H{"prompt": preset.RequestPrompt()})
 }

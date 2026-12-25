@@ -1,5 +1,5 @@
 import { ChevronDown, Fingerprint, Info } from 'lucide-react'
-import { useState } from 'react'
+import { useId, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 
 import { Alert, AlertDescription } from '@/components/ui/alert'
@@ -10,15 +10,27 @@ import { toIntlLocale } from '@/i18n/languages'
 import { formatNumber } from '@/lib/format'
 
 import type { DetectionReport } from './api'
+import { summarizeDetectionReport, verdictLabel } from './detection-summary'
 
-const visibleCandidates = 8
+const initialCandidateCount = 8
 
 export function Report(props: { report: DetectionReport }) {
   const { t, i18n } = useTranslation()
   const locale = toIntlLocale(i18n.resolvedLanguage || i18n.language)
-  const [expanded, setExpanded] = useState(false)
+
+  const headingId = useId()
+  const rankingId = useId()
   const report = props.report
-  const candidates = report.candidates ?? []
+  const [expandedReport, setExpandedReport] = useState<DetectionReport>()
+  const expanded = expandedReport === report
+  const summary = summarizeDetectionReport(
+    { model: report.model, has_report: true },
+    report
+  )
+  const candidates = summary?.candidates ?? []
+  const visibleCandidates = expanded
+    ? candidates
+    : candidates.slice(0, initialCandidateCount)
   const top = candidates[0]
   const confidence = top?.probability
   let confidenceNote: string
@@ -49,9 +61,9 @@ export function Report(props: { report: DetectionReport }) {
     ),
   }
   return (
-    <section aria-labelledby='detection-report-heading' className='space-y-4'>
+    <section aria-labelledby={headingId} className='space-y-4'>
       <div className='flex flex-wrap items-baseline justify-between gap-2'>
-        <h2 id='detection-report-heading' className='text-base font-semibold'>
+        <h2 id={headingId} className='text-base font-semibold'>
           {t('Detection report')}
         </h2>
         <p role='status' className='text-muted-foreground text-sm'>
@@ -74,11 +86,11 @@ export function Report(props: { report: DetectionReport }) {
                   {t('Top reference candidate')}
                 </p>
                 <h3 className='mt-1 text-2xl font-semibold tracking-tight [overflow-wrap:anywhere] sm:text-3xl'>
-                  {top.display_name || top.model}
+                  {top.name}
                 </h3>
-                {top.family_name && (
+                {summary && (
                   <p className='text-muted-foreground mt-1 text-sm'>
-                    {top.family_name}
+                    {verdictLabel(t, summary.verdict)}
                   </p>
                 )}
               </div>
@@ -121,64 +133,68 @@ export function Report(props: { report: DetectionReport }) {
         <Card className='gap-0 rounded-lg py-0'>
           <CardContent className='px-4'>
             <ol
-              id='detection-candidates'
+              id={rankingId}
               aria-label={t('Reference candidates')}
               className='divide-y'
             >
-              {(expanded
-                ? candidates
-                : candidates.slice(0, visibleCandidates)
-              ).map((candidate, index) => (
+              {visibleCandidates.map((candidate, index) => (
                 <li
                   key={candidate.model}
-                  className='grid grid-cols-[1.5rem_minmax(0,1fr)_auto] items-center gap-x-3 gap-y-1 py-2.5 text-sm sm:grid-cols-[1.5rem_minmax(0,1fr)_minmax(4rem,0.35fr)_minmax(4rem,0.6fr)_4rem]'
+                  className='grid grid-cols-[2rem_1fr_4rem_4rem] items-center gap-2 py-3 text-sm sm:grid-cols-[2rem_1fr_5rem_28%_5rem]'
                 >
-                  <span className='text-muted-foreground font-mono text-xs tabular-nums'>
+                  <span className='text-muted-foreground'>
                     {formatNumber(index + 1, locale)}
                   </span>
-                  <span className='min-w-0 font-medium [overflow-wrap:anywhere]'>
-                    {candidate.display_name || candidate.model}
+                  <span className='font-medium break-all'>
+                    {candidate.name}{' '}
+                    {candidate.model === report.model && (
+                      <strong className='text-primary text-xs'>
+                        {t('Target')}
+                      </strong>
+                    )}
                   </span>
-                  <span className='text-muted-foreground col-start-2 row-start-2 min-w-0 text-xs [overflow-wrap:anywhere] sm:col-start-3 sm:row-start-1'>
-                    {candidate.family_name}
+                  <span className='font-mono' title={t('Score')}>
+                    {candidate.score == null
+                      ? '—'
+                      : formatNumber(candidate.score, locale)}
                   </span>
-                  {candidate.probability != null && (
-                    <>
+                  <div className='hidden sm:block'>
+                    {candidate.similarity !== null && (
                       <Progress
-                        value={candidate.probability * 100}
-                        aria-hidden='true'
-                        className='hidden min-w-0 sm:flex'
+                        aria-label={t('Candidate similarity')}
+                        value={candidate.similarity * 100}
                       />
-                      <span className='col-start-3 row-start-1 text-right font-mono text-xs tabular-nums sm:col-start-5'>
-                        {percent.format(candidate.probability)}
-                      </span>
-                    </>
-                  )}
+                    )}
+                  </div>
+                  <span
+                    className='text-end font-mono'
+                    title={t('Closed-set probability')}
+                  >
+                    {candidate.probability == null
+                      ? '—'
+                      : percent.format(candidate.probability)}
+                  </span>
                 </li>
               ))}
             </ol>
-            {candidates.length > visibleCandidates && (
-              <div className='border-t py-2'>
-                <Button
-                  type='button'
-                  variant='ghost'
-                  size='sm'
-                  className='group text-primary'
-                  aria-controls='detection-candidates'
-                  aria-expanded={expanded}
-                  onClick={() => setExpanded(!expanded)}
-                >
-                  {expanded
-                    ? t('Collapse')
-                    : t('Show all {{total}} candidates', {
-                        total: formatNumber(candidates.length, locale),
-                      })}
-                  <ChevronDown
-                    aria-hidden='true'
-                    className='group-aria-expanded:rotate-180'
-                  />
-                </Button>
-              </div>
+            {candidates.length > initialCandidateCount && (
+              <Button
+                variant='ghost'
+                className='my-1 w-full'
+                aria-expanded={expanded}
+                aria-controls={rankingId}
+                onClick={() => setExpandedReport(expanded ? undefined : report)}
+              >
+                {expanded
+                  ? t('Collapse')
+                  : t('Show all {{total}} candidates', {
+                      total: formatNumber(candidates.length, locale),
+                    })}
+                <ChevronDown
+                  aria-hidden='true'
+                  className={expanded ? 'rotate-180' : undefined}
+                />
+              </Button>
             )}
           </CardContent>
         </Card>

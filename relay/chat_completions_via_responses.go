@@ -168,6 +168,22 @@ func relayResponsesRequest(c *gin.Context, info *relaycommon.RelayInfo, adaptor 
 			}
 		}
 	}
+	if detection {
+		var outgoing struct {
+			Model        string                           `json:"model"`
+			Input        []struct{ Role, Content string } `json:"input"`
+			Stream       bool                             `json:"stream"`
+			N            *int                             `json:"n"`
+			MaxTokens    uint                             `json:"max_output_tokens"`
+			Tools        []common.RawMessage              `json:"tools"`
+			Instructions string                           `json:"instructions"`
+		}
+		if diagnostics == nil || len(jsonData) > constant.ModelDetectionRequestMaxBytes || common.Unmarshal(jsonData, &outgoing) != nil ||
+			outgoing.Model != common.GetContextKeyString(c, constant.ContextKeyModelDetectionTarget) || !outgoing.Stream || outgoing.MaxTokens == 0 || outgoing.MaxTokens > diagnostics.TokenBudget ||
+			outgoing.N != nil && *outgoing.N != 1 || len(outgoing.Tools) > 0 || outgoing.Instructions != "" || len(outgoing.Input) != 1 || outgoing.Input[0].Role != "user" || outgoing.Input[0].Content != common.GetContextKeyString(c, constant.ContextKeyModelDetectionPrompt) {
+			return nil, modelDetectionRejected()
+		}
+	}
 	if apiErr := requestplugin.Egress(c, info, jsonData); apiErr != nil {
 		return nil, apiErr
 	}

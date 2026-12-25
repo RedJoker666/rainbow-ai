@@ -37,20 +37,24 @@ type detectionRoundBinding struct {
 }
 
 type detectionSnapshot struct {
-	Version      int                      `json:"version"`
-	Source       string                   `json:"source,omitempty"`
-	Binding      *detectionRoundBinding   `json:"binding,omitempty"`
-	Options      *detectionOptions        `json:"options,omitempty"`
-	Samples      []detectionSampleSummary `json:"samples,omitempty"`
-	Report       *detectionReport         `json:"report,omitempty"`
-	Checks       []detectionArtworkCheck  `json:"checks,omitempty"`
-	Replies      []string                 `json:"replies,omitempty"`
-	Elapsed      int64                    `json:"elapsed_ms,omitempty"`
-	Prompt       string                   `json:"prompt,omitempty"`
-	Review       []string                 `json:"visual_review,omitempty"`
-	Reply        string                   `json:"reply,omitempty"`
-	PresetTitle  string                   `json:"preset_title,omitempty"`
-	CustomReview bool                     `json:"custom_review,omitempty"`
+	ContentBytes    int64                    `json:"content_bytes,omitempty"`
+	InputVersion    string                   `json:"input_version,omitempty"`
+	TemplateVersion string                   `json:"template_version,omitempty"`
+	Technology      string                   `json:"technology,omitempty"`
+	Version         int                      `json:"version"`
+	Source          string                   `json:"source,omitempty"`
+	Binding         *detectionRoundBinding   `json:"binding,omitempty"`
+	Options         *detectionOptions        `json:"options,omitempty"`
+	Samples         []detectionSampleSummary `json:"samples,omitempty"`
+	Report          *detectionReport         `json:"report,omitempty"`
+	Checks          []detectionArtworkCheck  `json:"checks,omitempty"`
+	Replies         []string                 `json:"replies,omitempty"`
+	Elapsed         int64                    `json:"elapsed_ms,omitempty"`
+	Prompt          string                   `json:"prompt,omitempty"`
+	Review          []string                 `json:"visual_review,omitempty"`
+	Reply           string                   `json:"reply,omitempty"`
+	PresetTitle     string                   `json:"preset_title,omitempty"`
+	CustomReview    bool                     `json:"custom_review,omitempty"`
 }
 
 // Terminal writes survive a disconnect and retry only the database transaction.
@@ -120,6 +124,16 @@ func parseDetectionHistory(c *gin.Context, overview bool) (detectionHistoryQuery
 			}
 		case "group":
 			query.Group = value
+		case "search":
+			if !validDetectionTargetNames("", value) {
+				return query, false
+			}
+			query.Search = value
+		case "featured":
+			if overview || value != "true" {
+				return query, false
+			}
+			query.Featured = true
 		case "model":
 			query.Model = value
 		case "status":
@@ -146,7 +160,7 @@ func parseDetectionHistory(c *gin.Context, overview bool) (detectionHistoryQuery
 			return query, false
 		}
 	}
-	return query, (overview || query.Kind != "") && (query.Preset == "" || query.Kind == model.DetectionDrawing) && validDetectionTargetNames(query.Group, query.Model)
+	return query, (overview || query.Kind != "") && (!query.Featured && query.Preset == "" || query.Kind == model.DetectionDrawing) && validDetectionTargetNames(query.Group, query.Model)
 }
 
 func detectionHistoryError(c *gin.Context, err error) {
@@ -158,6 +172,7 @@ func detectionHistoryError(c *gin.Context, err error) {
 }
 
 func detectionHistoryViewer(c *gin.Context) (*model.UserBase, bool, bool) {
+	c.Header("Cache-Control", "private, no-store")
 	identity, ok := middleware.GetSessionAuthIdentity(c)
 	if !ok {
 		c.JSON(http.StatusUnauthorized, gin.H{"code": "session_required"})
@@ -200,9 +215,6 @@ func ListModelDetectionHistory(c *gin.Context) {
 		return
 	}
 	query, valid := parseDetectionHistory(c, false)
-	if !admin {
-		query.OwnerID = user.Id
-	}
 	var cursor model.ModelDetectionCursor
 	if !valid || !decodeDetectionCursor(query.cursor, &cursor) || query.cursor != "" && (!validDetectionID(cursor.ID) || cursor.CreatedAt <= 0) {
 		c.JSON(http.StatusBadRequest, gin.H{"code": "invalid_filter"})
@@ -223,6 +235,18 @@ func ListModelDetectionHistory(c *gin.Context) {
 		rows = rows[:query.limit]
 		last := rows[len(rows)-1]
 		next = encodeDetectionCursor(model.ModelDetectionCursor{CreatedAt: last.CreatedAt, ID: last.ID})
+	}
+	refs := make([]*model.ModelDetectionSummary, 0, len(rows))
+	for i := range rows {
+		refs = append(refs, &rows[i])
+	}
+	if err := model.AttributeDetections(ctx, user.Id, refs...); err != nil {
+		detectionHistoryError(c, err)
+		return
+	}
+	if err := model.PublishedDrawingIDs(ctx, refs...); err != nil {
+		detectionHistoryError(c, err)
+		return
 	}
 	if admin && query.Kind == model.DetectionDrawing {
 		items, err := curatedDrawingHistory(ctx, rows, user.Id)
@@ -250,10 +274,8 @@ func curatedDrawingHistory(ctx context.Context, rows []model.ModelDetectionSumma
 	byID := make(map[string]*curatedDrawing, len(rows))
 	for i, row := range rows {
 		items[i].ModelDetectionSummary = row
-		if row.TargetGroup == model.FeaturedArtworkGroup {
-			ids = append(ids, row.ID)
-			byID[row.ID] = &items[i]
-		}
+		ids = append(ids, row.ID)
+		byID[row.ID] = &items[i]
 	}
 	if len(ids) == 0 {
 		return items, nil
@@ -273,7 +295,11 @@ func curatedDrawingHistory(ctx context.Context, rows []model.ModelDetectionSumma
 	if err != nil {
 		return nil, err
 	}
-	now := time.Now().Unix()
+	settings, err := model.ReadDrawingSettings(ctx)
+	if err != nil {
+		return nil, err
+	}
+	now := time.Now().Unix() - int64(settings.RetentionDays)*86400
 	for _, round := range rounds {
 		_, err := featuredCandidate(round, images[round.ID], actorID, now)
 		byID[round.ID].Feature.Eligible = err == nil
@@ -282,14 +308,11 @@ func curatedDrawingHistory(ctx context.Context, rows []model.ModelDetectionSumma
 }
 
 func GetModelDetectionOverview(c *gin.Context) {
-	user, admin, ok := detectionHistoryViewer(c)
+	user, _, ok := detectionHistoryViewer(c)
 	if !ok {
 		return
 	}
 	query, valid := parseDetectionHistory(c, true)
-	if !admin {
-		query.OwnerID = user.Id
-	}
 	var cursor model.ModelDetectionTarget
 	if !valid || !decodeDetectionCursor(query.cursor, &cursor) || query.cursor != "" &&
 		(cursor.TargetGroup == "" || cursor.TargetModel == "" || !validDetectionTargetNames(cursor.TargetGroup, cursor.TargetModel)) {
@@ -313,10 +336,29 @@ func GetModelDetectionOverview(c *gin.Context) {
 		rows = rows[:query.limit]
 		next = encodeDetectionCursor(rows[len(rows)-1].ModelDetectionTarget)
 	}
+	var refs []*model.ModelDetectionSummary
+	for i := range rows {
+		t := &rows[i]
+		refs = append(refs, t.Latest, t.Report, t.Artwork)
+		for j := range t.Drawing {
+			refs = append(refs, &t.Drawing[j])
+		}
+		for j := range t.Fingerprint {
+			refs = append(refs, &t.Fingerprint[j])
+		}
+	}
+	if err := model.AttributeDetections(ctx, user.Id, refs...); err != nil {
+		detectionHistoryError(c, err)
+		return
+	}
+	if err := model.PublishedDrawingIDs(ctx, refs...); err != nil {
+		detectionHistoryError(c, err)
+		return
+	}
 	settings := model.CurrentModelDetectionSettings()
 	groups := []model.ModelDetectionOverviewTotals{}
 	if query.cursor == "" {
-		groups, err = model.ModelDetectionOverviewTotalsByGroup(ctx, settings.Display, since, now.Unix(), query.OwnerID)
+		groups, err = model.ModelDetectionOverviewTotalsByGroup(ctx, settings.Display, since, now.Unix(), 0, query.Search)
 		if err != nil {
 			detectionHistoryError(c, err)
 			return
@@ -326,7 +368,7 @@ func GetModelDetectionOverview(c *gin.Context) {
 }
 
 func GetModelDetectionHistoryDetail(c *gin.Context) {
-	user, admin, ok := detectionHistoryViewer(c)
+	user, _, ok := detectionHistoryViewer(c)
 	if !ok {
 		return
 	}
@@ -340,12 +382,6 @@ func GetModelDetectionHistoryDetail(c *gin.Context) {
 		detectionHistoryError(c, err)
 		return
 	}
-	if !admin {
-		if _, err := model.GetOwnedModelDetectionRound(ctx, id, user.Id); err != nil {
-			detectionHistoryError(c, err)
-			return
-		}
-	}
 	detail, err := model.GetModelDetectionRound(ctx, id)
 	if err != nil {
 		detectionHistoryError(c, err)
@@ -356,14 +392,54 @@ func GetModelDetectionHistoryDetail(c *gin.Context) {
 		c.JSON(http.StatusServiceUnavailable, gin.H{"code": "history_unavailable"})
 		return
 	}
-	snapshot.Replies = nil
-	snapshot.Binding = nil
-	snapshot.Source = ""
-	common.ApiSuccess(c, gin.H{"round": detail.ModelDetectionSummary, "snapshot": snapshot})
+	if err := model.AttributeDetections(ctx, user.Id, &detail.ModelDetectionSummary); err != nil {
+		detectionHistoryError(c, err)
+		return
+	}
+	if err := model.PublishedDrawingIDs(ctx, &detail.ModelDetectionSummary); err != nil {
+		detectionHistoryError(c, err)
+		return
+	}
+	filter := model.ModelDetectionFilter{}
+	if len(c.Request.URL.Query()) != 0 {
+		query, valid := parseDetectionHistory(c, false)
+		if !valid || query.Kind != detail.Kind {
+			c.JSON(http.StatusBadRequest, gin.H{"code": "invalid_filter"})
+			return
+		}
+		filter = query.ModelDetectionFilter
+	}
+	older, newer, err := model.DetectionNeighbors(ctx, detail.ModelDetectionSummary, filter)
+	if err != nil {
+		detectionHistoryError(c, err)
+		return
+	}
+	public := detectionSnapshot{Version: snapshot.Version, Elapsed: snapshot.Elapsed}
+	switch detail.Kind {
+	case model.DetectionFingerprint:
+		public.Options, public.Samples, public.Report = snapshot.Options, snapshot.Samples, snapshot.Report
+	case model.DetectionDrawing:
+		public.InputVersion, public.TemplateVersion, public.Technology = snapshot.InputVersion, snapshot.TemplateVersion, snapshot.Technology
+		public.PresetTitle, public.Prompt, public.Review = snapshot.PresetTitle, snapshot.Prompt, snapshot.Review
+		public.CustomReview, public.Checks = snapshot.CustomReview, snapshot.Checks
+		if detail.Execution == model.DetectionCompleted && detail.HasArtwork && detail.Result == "html" && c.GetHeader("X-Drawing-Metadata") != "1" {
+			public.ContentBytes = snapshot.ContentBytes
+			if snapshot.ContentBytes > 0 {
+				public.Reply, err = model.DrawingBytes(ctx, id, 0, snapshot.ContentBytes)
+				if err != nil {
+					detectionHistoryError(c, err)
+					return
+				}
+			} else {
+				public.Reply = featuredMarkup(snapshot.Reply)
+			}
+		}
+	}
+	common.ApiSuccess(c, gin.H{"round": detail.ModelDetectionSummary, "snapshot": public, "older": older, "newer": newer})
 }
 
 func GetModelDetectionArtwork(c *gin.Context) {
-	user, admin, ok := detectionHistoryViewer(c)
+	_, _, ok := detectionHistoryViewer(c)
 	if !ok {
 		return
 	}
@@ -371,12 +447,6 @@ func GetModelDetectionArtwork(c *gin.Context) {
 	if !validDetectionID(id) {
 		c.JSON(http.StatusNotFound, gin.H{"code": "record_not_found"})
 		return
-	}
-	if !admin {
-		if _, err := model.GetOwnedModelDetectionRound(c.Request.Context(), id, user.Id); err != nil {
-			detectionHistoryError(c, err)
-			return
-		}
 	}
 	image, err := model.GetModelDetectionArtwork(c.Request.Context(), id)
 	if err != nil {
@@ -391,4 +461,22 @@ func GetModelDetectionArtwork(c *gin.Context) {
 		return
 	}
 	c.Data(http.StatusOK, mime, image)
+}
+
+func GetDetectionAnalysis(c *gin.Context) {
+	if !detectionHistoryAuthorized(c) {
+		return
+	}
+	target := model.ModelDetectionTarget{TargetGroup: c.Query("group"), TargetModel: c.Query("model")}
+	window := c.Query("window")
+	if target.TargetGroup == "" || target.TargetModel == "" || !validDetectionTargetNames(target.TargetGroup, target.TargetModel) || window != "24h" && window != "7d" && window != "30d" {
+		c.AbortWithStatus(http.StatusBadRequest)
+		return
+	}
+	analysis, err := model.AnalyzeDetections(c.Request.Context(), target, window, time.Now())
+	if err != nil {
+		detectionHistoryError(c, err)
+		return
+	}
+	common.ApiSuccess(c, analysis)
 }

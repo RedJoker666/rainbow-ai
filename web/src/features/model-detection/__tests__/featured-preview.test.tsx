@@ -54,6 +54,23 @@ it('starts a silent, unfocusable card with a restricted Three.js policy before t
   expect(screen.queryByRole('button')).not.toBeInTheDocument()
 })
 
+it('resolves legacy Three.js imports and their add-ons locally in the viewer', async () => {
+  const content = `<script type="importmap">{"imports":{"three":"https://cdn.jsdelivr.net/npm/three@0.170.0/build/three.module.js","three/addons/":"https://cdn.jsdelivr.net/npm/three@0.170.0/examples/jsm/"}}</script><script type="module">import * as THREE from 'three'; import { OrbitControls } from 'three/addons/controls/OrbitControls.js';new THREE.Scene()</script>`
+  render(
+    <FeaturedPreview artwork={{ format: 'html', content }} mode='interactive' />
+  )
+  const frame = await screen.findByTitle<HTMLIFrameElement>(
+    'Interactive drawing preview'
+  )
+  const source = frame.srcdoc || sandboxDocument(frame)
+  expect(source).toContain('"three":"data:')
+  expect(decodeURIComponent(source)).toContain('export { OrbitControls }')
+  expect(decodeURIComponent(source)).toContain('export { RoundedBoxGeometry }')
+  expect(source).toContain('"three/addons/controls/OrbitControls.js":"data:')
+  expect(source).not.toContain('https://cdn.jsdelivr.net/npm/three@0.170.0')
+  expect(frame).toHaveAttribute('sandbox', 'allow-scripts')
+})
+
 it.each([
   [1000, 300, 0.5],
   [200, 600, 0.25],

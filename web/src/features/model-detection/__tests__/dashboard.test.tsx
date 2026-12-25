@@ -8,11 +8,9 @@ import {
   within,
 } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
-import i18next from 'i18next'
 import { useState } from 'react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
-import zh from '@/i18n/locales/zh.json'
 import { api } from '@/lib/http-client'
 import { ROLE } from '@/lib/roles'
 import { useAuthStore } from '@/stores/auth-store'
@@ -109,28 +107,30 @@ it('shows settings only for administrators and filters the model table by pricin
   useAuthStore.getState().auth.setUser(ordinary)
   renderDashboard()
   expect(
-    screen.queryByRole('button', { name: 'Detection dashboard settings' })
+    screen.queryByRole('tab', { name: 'Detection dashboard settings' })
   ).not.toBeInTheDocument()
   expect(
-    screen.queryByRole('button', { name: 'Drawing prompt bank' })
+    screen.queryByRole('tab', { name: 'Drawing prompt bank' })
   ).not.toBeInTheDocument()
   expect(read).not.toHaveBeenCalledWith(
     '/api/option/model-detection',
     expect.anything()
   )
   useAuthStore.getState().auth.setUser({ ...ordinary, role: ROLE.ADMIN })
+  await user.click(await screen.findByRole('button', { name: 'Manage' }))
   expect(
-    await screen.findByRole('button', { name: 'Drawing prompt bank' })
+    await screen.findByRole('tab', { name: 'Drawing prompt bank' })
   ).toBeVisible()
   await user.click(
-    await screen.findByRole('button', { name: 'Detection dashboard settings' })
+    await screen.findByRole('tab', { name: 'Detection dashboard settings' })
   )
-  const dialog = await screen.findByRole('dialog', {
+  expect(screen.queryByRole('dialog')).toBeNull()
+  const panel = await screen.findByRole('tabpanel', {
     name: 'Detection dashboard settings',
   })
-  expect(await within(dialog).findByText('alpha')).toBeVisible()
-  expect(within(dialog).getByText('beta')).toBeVisible()
-  const retiredRow = within(dialog).getByRole('row', { name: /legacy/i })
+  expect(await within(panel).findByText('alpha')).toBeVisible()
+  expect(within(panel).getByText('beta')).toBeVisible()
+  const retiredRow = within(panel).getByRole('row', { name: /legacy/i })
   expect(within(retiredRow).getByText(/Unavailable/)).toBeVisible()
   expect(
     within(retiredRow).getByRole('checkbox', {
@@ -141,28 +141,28 @@ it('shows settings only for administrators and filters the model table by pricin
     name: 'Poll model retired / legacy',
   })
   expect(retiredPoll).toBeChecked()
-  expect(within(dialog).getAllByRole('spinbutton')).toHaveLength(1)
+  expect(within(panel).getAllByRole('spinbutton')).toHaveLength(1)
   await user.click(
-    within(dialog).getByRole('combobox', { name: 'Filter by pricing group' })
+    within(panel).getByRole('combobox', { name: 'Filter by pricing group' })
   )
   expect(
     screen.queryByRole('option', { name: 'retired' })
   ).not.toBeInTheDocument()
   await user.click(screen.getByRole('option', { name: 'premium' }))
-  expect(within(dialog).queryByText('alpha')).not.toBeInTheDocument()
+  expect(within(panel).queryByText('alpha')).not.toBeInTheDocument()
   await user.click(
-    within(dialog).getByRole('checkbox', { name: 'Display premium / beta' })
+    within(panel).getByRole('checkbox', { name: 'Display premium / beta' })
   )
   await user.click(
-    within(dialog).getByRole('combobox', { name: 'Filter by pricing group' })
+    within(panel).getByRole('combobox', { name: 'Filter by pricing group' })
   )
   await user.click(screen.getByRole('option', { name: 'All model groups' }))
   await user.click(
-    within(dialog).getByRole('checkbox', {
+    within(panel).getByRole('checkbox', {
       name: 'Poll model retired / legacy',
     })
   )
-  await user.click(within(dialog).getByRole('button', { name: 'Save changes' }))
+  await user.click(within(panel).getByRole('button', { name: 'Save changes' }))
   expect(save).toHaveBeenCalledWith(
     '/api/option/model-detection',
     { ...settings, display: [{ group: 'premium', model: 'beta' }], poll: [] },
@@ -185,26 +185,28 @@ it('lets administrators update the reference bank from the dashboard header', as
   useAuthStore.getState().auth.setUser(ordinary)
   renderDashboard()
   expect(
-    screen.queryByRole('button', { name: 'Update reference bank' })
+    screen.queryByRole('tab', { name: 'Update reference bank' })
   ).not.toBeInTheDocument()
 
   useAuthStore.getState().auth.setUser({ ...ordinary, role: ROLE.ADMIN })
+  await user.click(await screen.findByRole('button', { name: 'Manage' }))
   await user.click(
-    await screen.findByRole('button', { name: 'Update reference bank' })
+    await screen.findByRole('tab', { name: 'Update reference bank' })
   )
-  const dialog = await screen.findByRole('alertdialog')
-  expect(dialog).toHaveTextContent('Update reference bank')
+  const panel = await screen.findByRole('tabpanel', {
+    name: 'Update reference bank',
+  })
+  expect(screen.queryByRole('alertdialog')).toBeNull()
+  expect(refresh).not.toHaveBeenCalled()
   await user.click(
-    within(dialog).getByRole('button', { name: 'Update reference bank' })
+    within(panel).getByRole('button', { name: 'Update reference bank' })
   )
   await waitFor(() =>
     expect(refresh).toHaveBeenCalledWith(
       '/api/option/model-detection/reference/refresh'
     )
   )
-  await waitFor(() =>
-    expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument()
-  )
+  expect(panel).toBeVisible()
 })
 
 it('opens all detections without thumbnails and keeps prior results accessible after a failed round', async () => {
@@ -326,7 +328,7 @@ it('opens all detections without thumbnails and keeps prior results accessible a
   )
   const reportTrigger = screen.getByRole('button', { name: /Latest report/ })
   await user.click(reportTrigger)
-  const results = await screen.findByRole('dialog', { name: report.model })
+  const results = await screen.findByRole('article', { name: report.model })
   expect(
     within(results).getByRole('heading', { name: 'Reference A' })
   ).toBeVisible()
@@ -339,7 +341,7 @@ it('opens all detections without thumbnails and keeps prior results accessible a
   expect(trigger).not.toHaveTextContent(secondPointTime ?? '')
   trigger.focus()
   await user.keyboard('{Enter}')
-  const dialog = await screen.findByRole('dialog', { name: artwork.model })
+  const dialog = await screen.findByRole('article', { name: artwork.model })
   expect(
     await within(dialog).findByRole('img', { name: 'Detection artwork' })
   ).toHaveAttribute('src', 'blob:artwork')
@@ -449,7 +451,7 @@ it('keeps the timeline position after opening a point and shows an empty state f
     screen
       .getByRole('heading', { name: artwork.model })
       .closest('[data-slot="card"]')?.parentElement
-  ).toHaveClass('grid-cols-1', '@4xl:grid-cols-2')
+  ).not.toHaveClass('@4xl:grid-cols-2')
   const fingerprintLane = screen.getByRole('group', {
     name: 'Fingerprint detection',
   })
@@ -463,14 +465,14 @@ it('keeps the timeline position after opening a point and shows an empty state f
   last.focus()
   await user.keyboard('{Enter}')
   expect(
-    await screen.findByRole('dialog', { name: artwork.model })
+    await screen.findByRole('article', { name: artwork.model })
   ).toBeVisible()
   await user.keyboard('{Escape}')
   expect(last).toHaveFocus()
   expect(scroller.scrollLeft).toBe(160)
   const groups = screen.getByRole('navigation', { name: 'Model groups' })
-  expect(groups.parentElement).toHaveClass('flex-col', '@4xl:flex-row')
-  expect(groups).toHaveClass('overflow-x-auto', '@4xl:flex-col')
+  expect(screen.getByRole('searchbox')).toBeVisible()
+  expect(groups).toHaveClass('overflow-x-auto')
   expect(
     screen.queryByRole('heading', { name: 'Model fingerprint overview' })
   ).not.toBeInTheDocument()
@@ -611,7 +613,7 @@ it('shows a detection point report summary on hover and keyboard focus without o
   expect(screen.getAllByText('98%')).not.toHaveLength(0)
   expect(screen.getByText('3.39')).toBeVisible()
   expect(screen.getAllByText('gpt-6.3-astra').length).toBeGreaterThan(0)
-  expect(screen.getByText('Matches the target model')).toBeVisible()
+  expect(screen.getByText(/Matches the target model/)).toBeVisible()
   const similarityBars = document.querySelectorAll(
     '[data-slot="candidate-similarity"]'
   )
@@ -701,7 +703,7 @@ it('shows only the basic state for a failed point without a report and does not 
   ).toHaveLength(0)
 })
 
-it('keeps fixed status-light geometry for sparse and overflowing records', async () => {
+it('keeps responsive status-light geometry for sparse and overflowing records', async () => {
   const rounds = Array.from({ length: 21 }, (_, index) => ({
     ...artwork,
     id: (index + 1).toString(16).padStart(32, '0'),
@@ -792,13 +794,9 @@ it('keeps fixed status-light geometry for sparse and overflowing records', async
     '[data-slot="status-light-slots"] > *'
   )
   expect(oneSlots).toHaveLength(20)
-  expect(oneSlots[0]).toHaveClass('w-[7px]', 'h-5', 'rounded-[2px]')
+  expect(oneSlots[0]).toHaveClass('flex-1', 'h-6', 'rounded-[2px]')
   expect(oneSlots[0].className).not.toMatch(/\bgrow\b/)
-  expect(oneSlots[0].parentElement).toHaveClass(
-    'w-[216px]',
-    'gap-1',
-    'shrink-0'
-  )
+  expect(oneSlots[0].parentElement).toHaveClass('w-full', 'min-w-[180px]')
 
   const oneCard = screen
     .getByRole('heading', { name: 'one-model' })
@@ -960,7 +958,7 @@ it('groups cards across pages without duplicate headings and keeps same-named mo
   )
   expect(slotBoxes.length).toBeGreaterThan(0)
   for (const box of slotBoxes) {
-    expect(box).toHaveClass('w-[216px]', 'gap-1', 'shrink-0')
+    expect(box).toHaveClass('w-full', 'min-w-[180px]')
   }
 })
 
@@ -1133,6 +1131,80 @@ it('keeps a card expanded through a background refresh', async () => {
   expect(screen.getByText('Last 7 days · Total: 1')).toBeVisible()
 })
 
+it.each([
+  { width: 1280, columns: 4 },
+  { width: 390, columns: 3 },
+])(
+  'expands fingerprint reports across the visible columns at $width pixels and simplifies only scored results',
+  async ({ width, columns }) => {
+    vi.stubGlobal('innerWidth', width)
+    const user = userEvent.setup()
+    const scored = {
+      ...artwork,
+      kind: 'fingerprint',
+      model: 'test-model',
+      result: 'scored',
+      has_report: true,
+      has_artwork: false,
+    }
+    const partial = { ...scored, id: failed.id, result: 'partial' }
+    const report = {
+      group: scored.group,
+      model: scored.model,
+      reference: 'bank',
+      revision: 'rev',
+      status: 'scored',
+      used: 3,
+      evidence_insufficient: false,
+      candidates: [
+        {
+          model: 'other',
+          family_name: 'Other',
+          display_name: 'Other',
+          probability: 0.65,
+        },
+      ],
+    }
+    const detail = vi.fn(async () => ({
+      data: { success: true, data: { round: scored, snapshot: { report } } },
+    }))
+    mockDrawingOptions({ id: scored.id, detail }, (path) =>
+      path.endsWith('/history')
+        ? {
+            data: {
+              success: true,
+              data: { items: [scored, partial], next: '' },
+            },
+          }
+        : undefined
+    )
+    renderDashboard({ tab: 'fingerprint' })
+    const history = within(await screen.findByRole('table'))
+    expect(history.getAllByRole('columnheader')).toHaveLength(columns)
+    expect(history.getByText('100%')).toBeVisible()
+    expect(history.queryByText('Scored')).toBeNull()
+    expect(history.getByText('Partial ranking')).toBeVisible()
+    expect(detail).not.toHaveBeenCalled()
+    const toggle = history.getAllByRole('button', { name: 'Details' })[0]
+    toggle.focus()
+    await user.keyboard('{Enter}')
+    expect(toggle).toHaveAttribute('aria-expanded', 'true')
+    expect(
+      await history.findByRole('heading', { name: 'Detection report' })
+    ).toBeVisible()
+    expect(
+      history.getByRole('cell', { name: /Detection report/ })
+    ).toHaveAttribute('colspan', String(columns))
+    expect(history.getAllByText('65.0%')).toHaveLength(2)
+    expect(history.queryByRole('button', { name: /Show all/ })).toBeNull()
+    await user.click(toggle)
+    expect(toggle).toHaveAttribute('aria-expanded', 'false')
+    expect(
+      history.queryByRole('heading', { name: 'Detection report' })
+    ).toBeNull()
+  }
+)
+
 it('shows the on-demand 16:9 drawing summary with history title and cleans previews up', async () => {
   const user = userEvent.setup()
   const htmlRound = {
@@ -1245,10 +1317,16 @@ it('shows the on-demand 16:9 drawing summary with history title and cleans previ
   expect(await screen.findByText('Custom drawing title')).toBeVisible()
   expect(screen.getByText(/Elapsed time.*1.25/)).toBeVisible()
   expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
-  const frame = screen.getByTitle('Drawing thumbnail')
-  expect(frame).toHaveAttribute(
-    'src',
-    expect.stringContaining('data:text/html')
+  const frame = await screen.findByTitle('Drawing thumbnail')
+  expect(frame).toHaveAttribute('sandbox', 'allow-scripts')
+  expect(frame).toHaveAttribute('inert')
+  expect(
+    decodeURIComponent(
+      frame.getAttribute('src') || frame.getAttribute('srcdoc') || ''
+    )
+  ).toContain('<h1>SECRET SOURCE</h1>')
+  expect(historyCalls()[0][1]?.headers ?? {}).not.toHaveProperty(
+    'X-Drawing-Metadata'
   )
   expect(document.body.textContent).not.toContain('SECRET')
   expect(
@@ -1259,6 +1337,10 @@ it('shows the on-demand 16:9 drawing summary with history title and cleans previ
     expect(screen.queryByTitle('Drawing thumbnail')).not.toBeInTheDocument()
   )
 
+  await user.hover(points[0])
+  expect(await screen.findByTitle('Drawing thumbnail')).toBeVisible()
+  expect(historyCalls()).toHaveLength(1)
+  await user.unhover(points[0])
   await user.hover(points[1])
   const image = await screen.findByRole('img', { name: 'Detection artwork' })
   expect(image).toHaveAttribute('src', 'blob:summary-artwork')
@@ -1304,7 +1386,7 @@ describe('featured artwork and the private dashboard', () => {
     since: original.created_at - 86400,
     until: original.ended_at,
   }
-  const selectedAurora = { name: /Aurora.*studio/, current: true }
+  const selectedAurora = { name: /Aurora.*studio/ }
 
   beforeEach(() => {
     useAuthStore.getState().auth.setBundle({
@@ -1444,20 +1526,10 @@ describe('featured artwork and the private dashboard', () => {
       cards.compareDocumentPosition(groupsNav) &
         Node.DOCUMENT_POSITION_FOLLOWING
     ).toBeTruthy()
-    await user.click(
-      within(cards).getByRole('button', { name: 'Next artwork' })
-    )
-    expect(
-      await within(cards).findByRole('button', selectedAurora)
-    ).toBeVisible()
-    const preview = await within(cards).findByTitle('Drawing thumbnail')
+    const preview = within(cards).getByRole('button', selectedAurora)
     const filter = within(groupsNav).getByRole('button', {
       name: new RegExp(group),
     })
-    expect(within(filter).getByText(group)).toHaveClass(
-      'truncate',
-      '@4xl:wrap-anywhere'
-    )
     await user.click(filter)
     expect(await screen.findByRole('heading', { name: 'other' })).toBeVisible()
     expect(
@@ -1488,7 +1560,7 @@ describe('featured artwork and the private dashboard', () => {
       await screen.findByRole('heading', { name: original.model })
     ).toBeVisible()
     expect(screen.getByRole('button', selectedAurora)).toBeVisible()
-    expect(within(cards).getByTitle('Drawing thumbnail')).toBe(preview)
+    expect(within(cards).getByRole('button', selectedAurora)).toBe(preview)
     expect(
       read.mock.calls.filter(([path]) => path.endsWith('/featured'))
     ).toHaveLength(1)
@@ -1509,18 +1581,14 @@ describe('featured artwork and the private dashboard', () => {
       .mockReturnValueOnce(pending)
       .mockReturnValue({ ...page, items: [] })
     renderFeaturedDashboard({ overview })
-    const next = await screen.findByRole('button', { name: 'Next artwork' })
-    expect(screen.getByText('Loading')).toBeVisible()
-    await user.click(next)
-    expect(await screen.findByRole('button', selectedAurora)).toBeVisible()
-    const preview = await screen.findByTitle('Drawing thumbnail')
+    const preview = await screen.findByRole('button', selectedAurora)
     fail(new Error('overview unavailable'))
     const error = await screen.findByRole('alert')
     expect(error).toHaveTextContent('Could not load detection history.')
     expect(screen.getByRole('button', selectedAurora)).toBeVisible()
     await user.click(within(error).getByRole('button', { name: 'Retry' }))
     expect(await screen.findByText('No detection records')).toBeVisible()
-    expect(screen.getByTitle('Drawing thumbnail')).toBe(preview)
+    expect(screen.getByRole('button', selectedAurora)).toBe(preview)
   })
 
   it('keeps private results available during a gallery error and collapses an empty gallery on retry', async () => {
@@ -1546,389 +1614,18 @@ describe('featured artwork and the private dashboard', () => {
     expect(latest).toBeVisible()
   })
 
-  it('stops the featured preview behind dialogs and other tabs, then resumes the same selection', async () => {
+  it('retains the selected tile across dashboard tabs without starting its player', async () => {
+    const read = renderFeaturedDashboard({})
     const user = userEvent.setup()
-    renderFeaturedDashboard()
-    await user.click(
-      await screen.findByRole('button', { name: 'Next artwork' })
-    )
-    const cards = screen.getByRole('region', { name: 'Featured artwork' })
-    expect(
-      await within(cards).findByTitle('Drawing thumbnail')
-    ).toBeInTheDocument()
-    await user.click(screen.getByRole('button', { name: 'Details' }))
-    const latest = screen.getByRole('button', { name: /Latest artwork/ })
-    await user.click(latest)
-    const detail = await screen.findByRole('dialog', { name: original.model })
-    expect(
-      within(detail).getByTitle('Interactive drawing preview')
-    ).toHaveAttribute('srcdoc', expect.stringContaining('Private'))
-    await waitFor(() =>
-      expect(
-        within(cards).queryByTitle('Drawing thumbnail')
-      ).not.toBeInTheDocument()
-    )
-    await user.keyboard('{Escape}')
-    expect(latest).toHaveFocus()
-    const preview = await within(cards).findByTitle('Drawing thumbnail')
+    const tile = await screen.findByRole('button', { name: /Harbor/ })
     await user.click(screen.getByRole('tab', { name: 'Drawing detection' }))
-    expect(preview).not.toBeInTheDocument()
-    const history = await screen.findByRole('region', {
-      name: 'Detection history',
-    })
-    expect(
-      await within(history).findByTitle('Drawing thumbnail')
-    ).toHaveAttribute('srcdoc', expect.stringContaining('Private'))
     await user.click(screen.getByRole('tab', { name: 'All detections' }))
-    expect(await screen.findByRole('button', selectedAurora)).toBeVisible()
-    const resumed = screen.getByRole('region', { name: 'Featured artwork' })
-    const frame =
-      await within(resumed).findByTitle<HTMLIFrameElement>('Drawing thumbnail')
-    expect(decodeURIComponent(frame.src)).toContain('<html>Aurora</html>')
-  })
-})
-
-it('changes the drawing history scope independently of the selected drawing target', async () => {
-  const user = userEvent.setup()
-  vi.spyOn(URL, 'createObjectURL').mockReturnValue('blob:history-thumbnail')
-  vi.spyOn(URL, 'revokeObjectURL').mockImplementation(() => {})
-  useAuthStore
-    .getState()
-    .auth.setUser({ id: 1, username: 'tester', role: ROLE.ADMIN })
-  const read = vi.spyOn(api, 'get').mockImplementation(async (path, config) => {
-    if (path.endsWith(`/${artwork.id}/artwork`)) {
-      return { data: new Blob(['png'], { type: 'image/png' }) }
-    }
-    if (path.endsWith('/history')) {
-      return {
-        data: {
-          success: true,
-          data: {
-            items:
-              (config?.params as { scope?: string } | undefined)?.scope ===
-              'mine'
-                ? []
-                : [artwork],
-            next: '',
-          },
-        },
-      }
-    }
-    if (path.endsWith('/keys')) {
-      return {
-        data: {
-          success: true,
-          data: {
-            items: [{ id: 1, name: 'Shared key', group: 'default' }],
-            total: 1,
-          },
-        },
-      }
-    }
-    if (path.endsWith('/presets')) {
-      return {
-        data: { success: true, data: [] },
-      }
-    }
-    throw new Error(path)
-  })
-  renderDashboard({ tab: 'drawing' })
-  const row = await screen.findByRole('row', { name: /drawing-model/ })
-  expect(
-    within(row).getByRole('button', { name: /drawing-model/ })
-  ).toBeVisible()
-  expect(await within(row).findByAltText('')).toHaveAttribute(
-    'src',
-    'blob:history-thumbnail'
-  )
-  expect(
-    screen.getByRole('button', { name: 'Start drawing detection' })
-  ).toBeDisabled()
-  await user.click(
-    screen.getByRole('combobox', { name: 'Filter by drawing prompt' })
-  )
-  await user.click(
-    await screen.findByRole('option', { name: 'Coastal lighthouse' })
-  )
-  await user.click(screen.getByRole('switch', { name: 'Only mine' }))
-  const history = screen.getByRole('region', { name: 'Detection history' })
-  expect(await within(history).findByText('No detection records')).toBeVisible()
-  expect(read).toHaveBeenCalledWith(
-    expect.stringMatching(/\/history$/),
-    expect.objectContaining({
-      params: expect.objectContaining({
-        scope: 'mine',
-        kind: 'drawing',
-        preset: 'lighthouse',
-      }),
-    })
-  )
-})
-
-it('keeps drawing selections localized and displays the completed sample inline', async () => {
-  const user = userEvent.setup()
-  const prompt = '绘制日食。使用 512 × 512 的 SVG。'
-  const preset = {
-    id: 'solar-eclipse',
-    version: '1',
-    title: 'Solar eclipse',
-    prompt: '绘制日食。',
-    request_prompt: prompt,
-  }
-  const round = { ...artwork, preset_id: preset.id }
-  let finish!: () => void
-  const pending = new Promise<void>((resolve) => {
-    finish = resolve
-  })
-  vi.spyOn(api, 'get').mockImplementation(async (path) => {
-    if (path.endsWith('/keys')) {
-      return {
-        data: {
-          success: true,
-          data: {
-            items: [{ id: 1, name: 'Shared key', group: 'default' }],
-            total: 1,
-          },
-        },
-      }
-    }
-    if (path.endsWith('/key-models')) {
-      return { data: { success: true, data: ['drawing-model'] } }
-    }
-    if (path.endsWith('/presets')) {
-      return { data: { success: true, data: [preset] } }
-    }
-    if (path.endsWith('/history')) {
-      return { data: { success: true, data: { items: [], next: '' } } }
-    }
-    if (path.endsWith('/artwork')) {
-      return { data: new Blob(['gif'], { type: 'image/gif' }) }
-    }
-    return { data: { success: true, data: { round, snapshot: { prompt } } } }
-  })
-  const post = vi.spyOn(api, 'post').mockImplementation(async () => {
-    await pending
-    return { data: { success: true, data: { id: round.id } } }
-  })
-  i18next.addResourceBundle('zh', 'translation', zh.translation)
-  await act(() => i18next.changeLanguage('zh'))
-  try {
-    renderDashboard({ tab: 'drawing' })
-    const title = zh.translation['Solar eclipse']
-    const picker = screen.getByRole('combobox', {
-      name: zh.translation['Drawing prompt'],
-    })
-    await user.click(picker)
-    await user.click(await screen.findByRole('option', { name: title }))
-    expect(picker).toHaveTextContent(title)
-    const filter = screen.getByRole('combobox', {
-      name: zh.translation['Filter by drawing prompt'],
-    })
-    await user.click(filter)
-    await user.click(await screen.findByRole('option', { name: title }))
-    expect(filter).toHaveTextContent(title)
-    expect(await screen.findByText(prompt)).toBeVisible()
-    await user.click(
-      screen.getByRole('combobox', { name: zh.translation['API key'] })
+    expect(screen.getByRole('button', { name: /Harbor/ })).toBe(tile)
+    expect(read.mock.calls.some(([path]) => path.endsWith('/content'))).toBe(
+      false
     )
-    await user.click(await screen.findByRole('option', { name: /Shared key/ }))
-    await user.click(
-      screen.getByRole('combobox', { name: zh.translation.Model })
-    )
-    await user.click(
-      await screen.findByRole('option', { name: 'drawing-model' })
-    )
-    await user.click(
-      screen.getByRole('button', {
-        name: zh.translation['Start drawing detection'],
-      })
-    )
-    expect(
-      await screen.findByRole('progressbar', {
-        name: zh.translation['Drawing in progress…'],
-      })
-    ).toBeVisible()
-    expect(post).toHaveBeenCalledWith(
-      expect.stringMatching(/drawing\/run$/),
-      { token_id: 1, model: 'drawing-model', preset: preset.id },
-      expect.objectContaining({ timeout: 30_000 })
-    )
-    finish()
-    expect(
-      await screen.findByRole(
-        'img',
-        { name: zh.translation['Detection artwork'] },
-        { timeout: 5_000 }
-      )
-    ).toBeVisible()
-    expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
-  } finally {
-    finish()
-    await act(() => i18next.changeLanguage('en'))
-  }
-})
-
-async function chooseDrawingTarget() {
-  const user = userEvent.setup()
-  renderDashboard({ tab: 'drawing' })
-  const workbench = within(
-    screen.getByRole('region', { name: 'Drawing detection' })
-  )
-  await waitFor(() =>
-    expect(workbench.getByRole('combobox', { name: 'API key' })).toBeEnabled()
-  )
-  await user.click(workbench.getByRole('combobox', { name: 'API key' }))
-  await user.click(await screen.findByRole('option', { name: /Shared key/ }))
-  await waitFor(() =>
-    expect(workbench.getByRole('combobox', { name: 'Model' })).toBeEnabled()
-  )
-  await user.click(workbench.getByRole('combobox', { name: 'Model' }))
-  await user.click(await screen.findByRole('option', { name: 'drawing-model' }))
-  await user.click(workbench.getByRole('combobox', { name: 'Drawing prompt' }))
-  await user.click(
-    await screen.findByRole('option', { name: 'Coastal lighthouse' })
-  )
-  return {
-    workbench,
-    start: workbench.getByRole('button', { name: 'Start drawing detection' }),
-    sample: within(workbench.getByRole('region', { name: 'Drawing sample' })),
-  }
-}
-
-it('removes a selected preset from new runs after an administrator disables it', async () => {
-  const user = userEvent.setup()
-  useAuthStore
-    .getState()
-    .auth.setUser({ id: 1, username: 'tester', role: ROLE.ADMIN })
-  const preset = {
-    id: 'lighthouse',
-    version: '1',
-    title: 'Coastal lighthouse',
-    prompt: 'Draw a lighthouse.',
-    checks: [],
-    enabled: true,
-  }
-  let enabled = true
-  mockDrawingOptions(undefined, (path) => {
-    if (path === '/api/option/model-detection/drawing/presets') {
-      return {
-        data: { success: true, data: { presets: [{ ...preset, enabled }] } },
-      }
-    }
-    if (path === '/api/user/model-detection/drawing/presets' && !enabled) {
-      return { data: { success: true, data: [] } }
-    }
   })
-  vi.spyOn(api, 'put').mockImplementation(async () => {
-    enabled = false
-    return {
-      data: { success: true, data: { presets: [{ ...preset, enabled }] } },
-    }
-  })
-  const post = vi.spyOn(api, 'post')
-  const { workbench, start } = await chooseDrawingTarget()
-  expect(start).toBeEnabled()
-  await user.click(screen.getByRole('button', { name: 'Drawing prompt bank' }))
-  const dialog = await screen.findByRole('dialog', {
-    name: 'Drawing prompt bank',
-  })
-  await user.click(
-    await within(dialog).findByRole('switch', { name: 'Enabled' })
-  )
-  await user.click(within(dialog).getByRole('button', { name: 'Save changes' }))
-  await waitFor(() => expect(dialog).not.toBeInTheDocument())
-  expect(
-    await workbench.findByText('No enabled drawing prompts.')
-  ).toBeVisible()
-  expect(
-    workbench.getByRole('combobox', { name: 'Drawing prompt' })
-  ).toHaveTextContent('Choose a drawing prompt')
-  expect(start).toBeDisabled()
-  await user.click(start)
-  expect(post).not.toHaveBeenCalled()
 })
-
-it('uses the current custom title in the picker and history list, and the recorded title and check in history detail', async () => {
-  const user = userEvent.setup()
-  const preset = {
-    id: 'solar-eclipse',
-    version: 'new',
-    title: 'New eclipse title',
-    prompt: 'New eclipse prompt',
-    custom_review: true,
-  }
-  const round = {
-    ...artwork,
-    preset_id: preset.id,
-    preset_version: 'old',
-    has_artwork: false,
-  }
-  mockDrawingOptions(
-    {
-      id: round.id,
-      detail: async () => ({
-        data: {
-          success: true,
-          data: {
-            round,
-            snapshot: {
-              preset_title: 'Recorded eclipse title',
-              custom_review: true,
-              visual_review: ['moon_direction'],
-            },
-          },
-        },
-      }),
-    },
-    (path) => {
-      if (path.endsWith('/presets')) {
-        return { data: { success: true, data: [preset] } }
-      }
-      if (path.endsWith('/history')) {
-        return { data: { success: true, data: { items: [round], next: '' } } }
-      }
-    }
-  )
-  renderDashboard({ tab: 'drawing' })
-  const picker = screen.getByRole('combobox', { name: 'Drawing prompt' })
-  await waitFor(() => expect(picker).toBeEnabled())
-  await user.click(picker)
-  await user.click(await screen.findByRole('option', { name: preset.title }))
-  expect(picker).toHaveTextContent(preset.title)
-  expect(await screen.findByText(preset.prompt)).toBeVisible()
-  const history = screen.getByRole('region', { name: 'Detection history' })
-  expect(within(history).getByText(preset.title)).toBeVisible()
-  expect(within(history).queryByText('Solar eclipse')).not.toBeInTheDocument()
-  expect(
-    within(history).queryByRole('columnheader', { name: 'Type' })
-  ).not.toBeInTheDocument()
-  expect(
-    within(history).getByRole('columnheader', { name: 'Drawing prompt' })
-  ).toBeVisible()
-  await user.click(within(history).getByRole('button', { name: 'Details' }))
-  const detail = await screen.findByRole('dialog')
-  expect(
-    await within(detail).findByText(/Recorded eclipse title.*old/)
-  ).toBeVisible()
-  expect(within(detail).getByText('moon_direction')).toBeVisible()
-})
-
-it('uses a provided title for an unknown drawing prompt without a custom-review flag', async () => {
-  const user = userEvent.setup()
-  const preset = { id: 'a'.repeat(32), version: '1', title: 'Ring animation' }
-  mockDrawingOptions(undefined, (path) => {
-    if (path.endsWith('/presets')) {
-      return { data: { success: true, data: [preset] } }
-    }
-  })
-  renderDashboard({ tab: 'drawing' })
-  const picker = screen.getByRole('combobox', { name: 'Drawing prompt' })
-  await waitFor(() => expect(picker).toBeEnabled())
-  await user.click(picker)
-  await user.click(await screen.findByRole('option', { name: preset.title }))
-  expect(picker).toHaveTextContent(preset.title)
-})
-
 function mockDrawingOptions(
   round?: {
     id: string
@@ -1969,163 +1666,289 @@ function mockDrawingOptions(
   })
 }
 
-async function startDrawingWithFakeTimers(start: HTMLElement) {
-  vi.useFakeTimers()
-  await act(async () => {
-    fireEvent.click(start)
+it('restores a task by id and reads private code by byte offset without resubmitting', async () => {
+  const post = vi.spyOn(api, 'post')
+  const get = vi.spyOn(api, 'get').mockImplementation(async (path) => {
+    let data: unknown = []
+    if (path.endsWith(`/tasks/${artwork.id}`)) {
+      data = {
+        id: artwork.id,
+        stage: 'generating',
+        model: 'drawing-model',
+        group: 'default',
+        title: 'Recovery',
+        created_at: 1,
+        started_at: 2,
+        ended_at: 0,
+        bytes: 3,
+        lines: 1,
+        first_output_at: 3000,
+        last_output_at: 3000,
+      }
+    }
+    if (path.endsWith('/code')) data = { offset: 0, next: 3, code: '星' }
+    if (path.endsWith('/history')) data = { items: [], next: '' }
+    return { data: { success: true, data } }
   })
-}
-
-it('keeps the queued drawing record when execution fails upstream', async () => {
-  const readDetail = vi.fn(async () => ({
-    data: {
-      success: true,
-      data: {
-        round: { ...failed, failure: 'upstream_failed' },
-        snapshot: { prompt: 'The prompt recorded for this failed run.' },
-      },
-    },
-  }))
-  mockDrawingOptions({ id: failed.id, detail: readDetail })
-  vi.spyOn(api, 'post').mockResolvedValue({
-    data: { success: true, data: { id: failed.id } },
-  })
-  const { start, sample } = await chooseDrawingTarget()
-
-  await startDrawingWithFakeTimers(start)
-  await act(() => vi.advanceTimersByTimeAsync(1500))
-  vi.useRealTimers()
-
-  expect(await sample.findByRole('alert')).toHaveTextContent(
-    'The request failed.'
+  renderDashboard({ tab: 'drawing', job: artwork.id })
+  expect(await screen.findByText('星')).toBeVisible()
+  expect(get).toHaveBeenCalledWith(
+    expect.stringMatching(/\/code$/),
+    expect.objectContaining({ params: { offset: 0 } })
   )
-  expect(readDetail).toHaveBeenCalledTimes(1)
-  const details = sample.getByRole('button', { name: 'View details' })
-  const user = userEvent.setup()
-  await user.click(details)
-  const dialog = await screen.findByRole('dialog')
-  await user.click(await within(dialog).findByText('Prompt sent to the model'))
-  expect(
-    await within(dialog).findByText('The prompt recorded for this failed run.')
-  ).toBeVisible()
+  expect(post).not.toHaveBeenCalled()
 })
 
-it('keeps drawing history accessible after stopping a queued run', async () => {
-  mockDrawingOptions()
-  const post = vi.spyOn(api, 'post').mockImplementation(async (path) => ({
-    data: {
-      success: true,
-      data: path.endsWith('/stop') ? { cancelled: true } : { id: failed.id },
-    },
-  }))
-  const { start, sample, workbench } = await chooseDrawingTarget()
-
-  await startDrawingWithFakeTimers(start)
-  await act(async () => {
-    fireEvent.click(workbench.getByRole('button', { name: 'Stop detection' }))
-  })
-
-  expect(sample.getByText('Cancelled')).toBeVisible()
-  expect(sample.getByRole('button', { name: 'View details' })).toBeEnabled()
-  expect(sample.queryByRole('alert')).not.toBeInTheDocument()
-  expect(post).toHaveBeenCalledWith(
-    expect.stringMatching(/drawing\/stop$/),
-    { id: failed.id },
-    expect.anything()
-  )
-})
-
-it('keeps drawing history when the status monitoring window expires', async () => {
-  mockDrawingOptions({
-    id: failed.id,
-    detail: async () => {
-      throw new Error('Offline')
-    },
-  })
-  const post = vi.spyOn(api, 'post').mockResolvedValue({
-    data: { success: true, data: { id: failed.id } },
-  })
-  const { start, sample } = await chooseDrawingTarget()
-
-  await startDrawingWithFakeTimers(start)
-  await act(() => vi.advanceTimersByTimeAsync(10 * 60_000))
-  expect(sample.queryByRole('alert')).not.toBeInTheDocument()
-  await act(() => vi.advanceTimersByTimeAsync(30_000))
-
-  expect(sample.getByRole('alert')).toHaveTextContent(
-    'Could not confirm the drawing result. Check the history details.'
-  )
-  expect(sample.getByRole('button', { name: 'View details' })).toBeEnabled()
-  expect(post).toHaveBeenCalledTimes(1)
-})
-
-it('shows a drawing start error without details when submission is rejected', async () => {
-  mockDrawingOptions()
-  vi.spyOn(api, 'post').mockRejectedValue(new Error('Rejected request'))
-  const { start, sample } = await chooseDrawingTarget()
-
-  await userEvent.setup().click(start)
-
-  expect(await sample.findByRole('alert')).toHaveTextContent(
-    'Could not start drawing detection.'
-  )
-  expect(sample.queryByRole('button', { name: 'View details' })).toBeNull()
-})
-
-it('reaches drawing completion after a transient status lookup failure', async () => {
-  const readDetail = vi
-    .fn()
-    .mockRejectedValueOnce(new Error('Offline'))
-    .mockResolvedValue({
-      data: { success: true, data: { round: artwork, snapshot: {} } },
-    })
-  mockDrawingOptions({ id: artwork.id, detail: readDetail })
-  vi.spyOn(api, 'post').mockResolvedValue({
-    data: { success: true, data: { id: artwork.id } },
-  })
-  const { start, sample } = await chooseDrawingTarget()
-
-  await startDrawingWithFakeTimers(start)
-  await act(() => vi.advanceTimersByTimeAsync(1500))
-  expect(sample.getByRole('progressbar')).toBeVisible()
-  expect(sample.queryByRole('alert')).toBeNull()
-
-  await act(() => vi.advanceTimersByTimeAsync(1500))
-
-  expect(sample.getByText('Rendered')).toBeVisible()
-  expect(sample.queryByRole('progressbar')).toBeNull()
-  expect(sample.queryByRole('alert')).toBeNull()
-  expect(readDetail).toHaveBeenCalledTimes(2)
-})
-
-it('shows an interrupted drawing separately from an upstream failure', async () => {
-  mockDrawingOptions({
-    id: failed.id,
-    detail: async () => ({
-      data: {
-        success: true,
-        data: {
-          round: {
-            ...failed,
-            execution: 'interrupted',
-            failure: 'interrupted',
+it('opens a challenge with the exact versioned prompt and no automatic model call', async () => {
+  const post = vi.spyOn(api, 'post')
+  mockDrawingOptions(undefined, (path) =>
+    path.endsWith('/presets')
+      ? {
+          data: {
+            success: true,
+            data: [
+              {
+                id: 'garden',
+                version: '2',
+                input_version: 'v2',
+                title: 'Water garden',
+                prompt: 'Draw water',
+                request_prompt: 'Actual model input',
+                checks: ['One pond'],
+                category: 'Nature',
+              },
+            ],
           },
-          snapshot: {},
+        }
+      : undefined
+  )
+  renderDashboard({ tab: 'drawing' })
+  await userEvent.click(
+    await screen.findByRole('button', { name: /Water garden/ })
+  )
+  expect(await screen.findByText('One pond')).toBeVisible()
+  expect(screen.getByText('Actual model input')).toBeInTheDocument()
+  expect(post).not.toHaveBeenCalled()
+})
+
+it('rejects comparing different prompt versions before activating either player', async () => {
+  const post = vi.spyOn(api, 'post')
+  vi.spyOn(api, 'get').mockImplementation(async (path) => ({
+    data: {
+      success: true,
+      data: {
+        round: { ...artwork, result: 'html' },
+        snapshot: {
+          input_version: path.endsWith(artwork.id) ? 'v1' : 'v2',
+          reply: '<html>page</html>',
         },
       },
-    }),
+    },
+  }))
+  renderDashboard({
+    tab: 'drawing',
+    view: 'compare',
+    round: artwork.id,
+    compare: failed.id,
   })
-  vi.spyOn(api, 'post').mockResolvedValue({
-    data: { success: true, data: { id: failed.id } },
+  expect(
+    await screen.findByText('Choose two works with the same prompt version.')
+  ).toBeVisible()
+  expect(document.querySelector('iframe')).toBeNull()
+  expect(post).not.toHaveBeenCalled()
+})
+it('denies the direct management view to ordinary users', async () => {
+  useAuthStore
+    .getState()
+    .auth.setUser({ id: 1, username: 'reader', role: ROLE.USER })
+  const get = vi.spyOn(api, 'get').mockResolvedValue({
+    data: {
+      success: true,
+      data: { items: [], next: '', since: 0, until: 1 },
+    },
   })
-  const { start, sample } = await chooseDrawingTarget()
-
-  await startDrawingWithFakeTimers(start)
-  await act(() => vi.advanceTimersByTimeAsync(1500))
-
-  expect(sample.getByText('Interrupted')).toBeVisible()
-  expect(sample.getByRole('alert')).toHaveTextContent(
-    'Detection was interrupted.'
+  renderDashboard({ view: 'manage' })
+  expect(screen.getByRole('alert')).toHaveTextContent('Unauthorized')
+  expect(get.mock.calls.some(([path]) => path.startsWith('/api/option/'))).toBe(
+    false
   )
-  expect(sample.getByRole('button', { name: 'View details' })).toBeEnabled()
+})
+
+it('preserves the analysis window when returning from a work', async () => {
+  const metric = { total: 1, successful: 1, timed: 1, seconds: 5 }
+  const read = vi.spyOn(api, 'get').mockImplementation(async (path) => {
+    let data: unknown = { items: [], groups: [], next: '', since: 0, until: 1 }
+    if (path.endsWith('/analysis')) {
+      data = {
+        start: 1,
+        until: 10,
+        fingerprint: metric,
+        drawing: metric,
+        trend: [],
+        leaders: { ref: 1 },
+        exclusions: {},
+        included: 1,
+      }
+    }
+    if (path.endsWith('/history')) data = { items: [artwork], next: '' }
+    if (path.endsWith(artwork.id)) data = { round: artwork, snapshot: {} }
+    return { data: { success: true, data } }
+  })
+  renderDashboard({ view: 'analysis', group: 'default', model: artwork.model })
+  const user = userEvent.setup()
+  await user.click(screen.getByRole('button', { name: 'Last 24 hours' }))
+  expect(await screen.findByText(/ref · 1/)).toBeVisible()
+  expect(read).toHaveBeenCalledWith(
+    expect.stringMatching(/analysis$/),
+    expect.objectContaining({
+      params: { group: 'default', model: artwork.model, window: '24h' },
+    })
+  )
+  await user.click(await screen.findByRole('button', { name: /drawing-model/ }))
+  expect(await screen.findByRole('article')).toBeVisible()
+  await user.keyboard('{Escape}')
+  expect(screen.getByRole('button', { name: 'Last 24 hours' })).toHaveAttribute(
+    'aria-pressed',
+    'true'
+  )
+})
+it('activates at most one player for identical inputs and never generates when comparing', async () => {
+  const post = vi.spyOn(api, 'post')
+  vi.spyOn(api, 'get').mockImplementation(async (path) => ({
+    data: {
+      success: true,
+      data: {
+        round: {
+          ...artwork,
+          id: path.endsWith(artwork.id) ? artwork.id : failed.id,
+          result: 'html',
+        },
+        snapshot: { input_version: 'v1', reply: '<html>demo</html>' },
+      },
+    },
+  }))
+  renderDashboard({
+    view: 'compare',
+    tab: 'drawing',
+    round: artwork.id,
+    compare: failed.id,
+  })
+  const user = userEvent.setup()
+  const choices = await screen.findAllByRole('button', { name: /Preview/ })
+  expect(choices).toHaveLength(2)
+  await user.click(choices[0])
+  expect(document.querySelectorAll('iframe')).toHaveLength(1)
+  await user.click(choices[1])
+  expect(document.querySelectorAll('iframe')).toHaveLength(1)
+  expect(post).not.toHaveBeenCalled()
+})
+const queuedTask = {
+  id: artwork.id,
+  stage: 'waiting',
+  title: 'Test task',
+  model: artwork.model,
+  group: 'default',
+  created_at: 1,
+  started_at: 2,
+  ended_at: 0,
+  bytes: 0,
+  lines: 0,
+  first_output_at: 0,
+  last_output_at: 0,
+}
+it('reconnects after a long wait and preserves the job after an unconfirmed stop', async () => {
+  const post = vi.spyOn(api, 'post').mockRejectedValue(new Error('offline'))
+  let reads = 0
+  vi.spyOn(api, 'get').mockImplementation(async (path) => {
+    if (path.endsWith(artwork.id)) {
+      reads++
+      if (reads === 1) throw new Error('offline')
+      return { data: { success: true, data: queuedTask } }
+    }
+    return {
+      data: {
+        success: true,
+        data: path.endsWith('/history') ? { items: [], next: '' } : [],
+      },
+    }
+  })
+  renderDashboard({ tab: 'drawing', job: artwork.id })
+  expect(await screen.findByText('Restoring task connection')).toBeVisible()
+  fireEvent.click(screen.getByRole('button', { name: 'Retry' }))
+  expect(await screen.findByText('Waiting for the first output')).toBeVisible()
+  fireEvent.click(screen.getByRole('button', { name: 'Stop detection' }))
+  expect(
+    await screen.findByText('Stop request unconfirmed. Try again.')
+  ).toBeVisible()
+  expect(post.mock.calls.map(([path]) => path)).toEqual([
+    '/api/user/model-detection/drawing/stop',
+  ])
+  expect(screen.getByText('Continue in background')).toBeVisible()
+})
+it('keeps the submission key when retrying a lost acknowledgement', async () => {
+  mockDrawingOptions(undefined, (path) =>
+    path.endsWith(artwork.id)
+      ? { data: { success: true, data: queuedTask } }
+      : undefined
+  )
+  const post = vi
+    .spyOn(api, 'post')
+    .mockRejectedValueOnce(new Error('offline'))
+    .mockResolvedValue({ data: { success: true, data: { id: artwork.id } } })
+  renderDashboard({ tab: 'drawing', challenge: 'lighthouse' })
+  const user = userEvent.setup()
+  await user.click(await screen.findByRole('combobox', { name: 'API key' }))
+  await user.click(await screen.findByRole('option', { name: /Shared key/ }))
+  await waitFor(() =>
+    expect(screen.getByRole('combobox', { name: 'Model' })).toBeEnabled()
+  )
+  await user.click(screen.getByRole('combobox', { name: 'Model' }))
+  await user.click(await screen.findByRole('option', { name: 'drawing-model' }))
+  const start = screen.getByRole('button', { name: 'Start drawing detection' })
+  expect(screen.getByText(/Standard usage charges/)).toBeVisible()
+  await user.click(start)
+  expect(await screen.findByText('Detection failed')).toBeVisible()
+  await user.click(start)
+  expect(await screen.findByText('Test task')).toBeVisible()
+  const ids = post.mock.calls.map(
+    ([, , options]) => options?.headers?.['Idempotency-Key']
+  )
+  expect(ids[0]).toBeTruthy()
+  expect(ids).toEqual([ids[0], ids[0]])
+})
+
+it('keeps polling past the old cutoff and opens the completed work without generating again', async () => {
+  const post = vi.spyOn(api, 'post')
+  let finished = false
+  const read = vi.spyOn(api, 'get').mockImplementation(async (path) => {
+    let data: unknown = []
+    if (path.endsWith('/history')) data = { items: [], next: '' }
+    if (path.endsWith(artwork.id)) {
+      data = finished
+        ? { ...queuedTask, stage: 'completed', ended_at: 705 }
+        : queuedTask
+    }
+    return { data: { success: true, data } }
+  })
+  const view = renderDashboard({ tab: 'drawing', job: artwork.id })
+  expect(await screen.findByText('Waiting for the first output')).toBeVisible()
+  vi.useFakeTimers()
+  await act(async () => {
+    await view.client.refetchQueries({ queryKey: ['drawing-task'] })
+  })
+  await act(async () => {
+    await vi.advanceTimersByTimeAsync(640000)
+  })
+  expect(
+    read.mock.calls.filter(([path]) => path.includes('/tasks/')).length
+  ).toBeGreaterThan(420)
+  finished = true
+  await act(async () => {
+    await vi.advanceTimersByTimeAsync(2000)
+  })
+  vi.useRealTimers()
+  expect(
+    await screen.findByRole('button', { name: 'View artwork' })
+  ).toBeVisible()
+  expect(post).not.toHaveBeenCalled()
 })

@@ -32,6 +32,12 @@ const titleSchema = z
   .refine((value) => [...value].length <= 80)
 const formatSchema = z.enum(['html', 'png', 'gif'])
 const itemSchema = z.object({
+  author: z.string().optional(),
+  mine: z.boolean().optional(),
+  system: z.boolean().optional(),
+  preset_id: z.string().optional(),
+  created_at: z.number().optional(),
+  duration: z.number().optional(),
   id: idSchema,
   title: titleSchema,
   model: z.string().min(1),
@@ -422,6 +428,9 @@ export function useFeaturedCover(id: string, enabled: boolean) {
   const active = enabled && idSchema.safeParse(id).success ? scope : 0
   return useQuery({
     ...queryDefaults,
+    // Published covers are immutable. List refreshes revoke withdrawn IDs,
+    // and gcTime releases the blob when the last card unmounts.
+    staleTime: Infinity,
     queryKey: [featured, active, 'media', active ? id : '', 'cover'],
     queryFn: readFeatured(active, (signal) => getFeaturedCover(id, signal)),
   })
@@ -442,12 +451,23 @@ export async function getFeaturedCover(
   return parse(coverSchema, data)
 }
 
-export function useFeaturedContent(id: string, enabled: boolean) {
+export function useFeaturedContent(
+  id: string,
+  enabled: boolean,
+  mode: 'interactive' | 'card' = 'interactive'
+) {
   const scope = useFeaturedScope()
   const active = enabled && idSchema.safeParse(id).success ? scope : 0
   return useQuery({
     ...queryDefaults,
-    queryKey: [featured, active, 'media', active ? id : '', 'content'],
+    // Opening a viewer rechecks publication without restarting a running thumbnail.
+    queryKey: [
+      featured,
+      active,
+      'media',
+      active ? id : '',
+      mode === 'card' ? 'card' : 'content',
+    ],
     queryFn: readFeatured(active, (signal) =>
       getFeaturedContent(id, active, signal)
     ),

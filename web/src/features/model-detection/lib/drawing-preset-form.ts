@@ -15,6 +15,10 @@ export function drawingPresetFormSchema(
         z
           .object({
             presetId: z.string().optional(),
+            category: z.string().trim().optional(),
+            difficulty: z.string().trim().optional(),
+            technology: z.string().optional(),
+            cover: z.string().trim().optional(),
             title: z
               .string()
               .trim()
@@ -37,7 +41,9 @@ export function drawingPresetFormSchema(
           .transform((preset, ctx) => {
             const existing = presets.find((item) => item.id === preset.presetId)
             const checks =
-              existing && visualChecksDraft(existing.checks) === preset.checks
+              existing &&
+              visualChecksDraft(existing.requirements ?? existing.checks) ===
+                preset.checks
                 ? existing.checks
                 : preset.checks
                     .split('\n')

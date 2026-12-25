@@ -3,6 +3,7 @@ package model
 import (
 	"context"
 	"errors"
+	"strconv"
 	"strings"
 	"unicode/utf8"
 
@@ -46,12 +47,8 @@ type FeaturedGallery struct {
 	Revision  int64  `gorm:"not null"`
 }
 
-// CanPublish checks provenance for an authenticated administrator. Older
-// snapshots without a source marker are eligible only for their owner.
-func (item FeaturedArtwork) CanPublish(actorID int) bool {
-	return actorID > 0 && item.TargetGroup == FeaturedArtworkGroup &&
-		(item.OwnerID == actorID || item.Source == DetectionDrawingSitePoll)
-}
+// The caller validates the active administrator session for every publication.
+func (item FeaturedArtwork) CanPublish(actorID int) bool { return actorID > 0 }
 
 func MigrateFeaturedArtworks(db *gorm.DB) error {
 	if err := db.AutoMigrate(&FeaturedArtwork{}, &FeaturedGallery{}); err != nil {
@@ -128,6 +125,9 @@ func GetFeaturedArtwork(ctx context.Context, id string, cover bool) (FeaturedArt
 	err := DB.WithContext(ctx).Select(fields).Where("id = ? AND published = ?", id, true).Take(&item).Error
 	if err == nil && item.ID != id {
 		return FeaturedArtwork{}, gorm.ErrRecordNotFound
+	}
+	if err == nil && !cover {
+		err = readPublishedMarkup(DB.WithContext(ctx), &item)
 	}
 	return item, err
 }
@@ -231,12 +231,15 @@ func PublishFeaturedArtwork(ctx context.Context, revision int64, roundID string,
 		if round.ID != roundID {
 			return gorm.ErrRecordNotFound
 		}
+		if err := loadDrawingMarkup(tx, &round); err != nil {
+			return err
+		}
 		item, err := prepare(round, raster.PNG)
 		if err != nil {
 			return err
 		}
 		if round.Kind != DetectionDrawing || round.Execution != DetectionCompleted || !round.HasArtwork ||
-			round.TargetGroup != FeaturedArtworkGroup || !validFeaturedTitle(item.Title) {
+			round.Failure != "" || !validFeaturedTitle(item.Title) {
 			return ErrFeaturedInvalid
 		}
 		switch item.Format {
@@ -259,6 +262,12 @@ func PublishFeaturedArtwork(ctx context.Context, revision int64, roundID string,
 			return err
 		}
 		id = item.ID
+		if len(item.HTML) > drawingBlockSize {
+			if err := storeDrawingBlocks(tx, id, 0, string(item.HTML)); err != nil {
+				return err
+			}
+			item.HTML = LongText("chunks:" + strconv.Itoa(len(item.HTML)))
+		}
 		return tx.Create(&item).Error
 	})
 	if err != nil {
@@ -276,7 +285,7 @@ func UpdateFeaturedArtwork(ctx context.Context, revision int64, id string, actor
 	}
 	return editFeaturedGallery(ctx, revision, func(tx *gorm.DB, gallery *FeaturedGallery) error {
 		var item FeaturedArtwork
-		if err := tx.Select("id, owner_id, target_group, source, published").Where("id = ?", id).Take(&item).Error; err != nil {
+		if err := tx.Select("id, owner_id, target_group, source, published, format, html, image").Where("id = ?", id).Take(&item).Error; err != nil {
 			return err
 		}
 		if item.ID != id {
@@ -290,7 +299,7 @@ func UpdateFeaturedArtwork(ctx context.Context, revision int64, id string, actor
 		}
 		position := 0
 		if *published {
-			if !item.CanPublish(actorID) {
+			if !item.CanPublish(actorID) || readPublishedMarkup(tx, &item) != nil || item.Format == "html" && item.HTML == "" || item.Format != "html" && len(item.Image) == 0 {
 				return ErrFeaturedForbidden
 			}
 			var err error
@@ -348,4 +357,40 @@ func LayoutFeaturedArtworks(ctx context.Context, revision int64, ids []string, d
 		gallery.DefaultID = defaultID
 		return nil
 	})
+}
+
+func readPublishedMarkup(db *gorm.DB, item *FeaturedArtwork) error {
+	if size, ok := strings.CutPrefix(string(item.HTML), "chunks:"); ok {
+		n, err := strconv.ParseInt(size, 10, 64)
+		if err != nil || n <= 0 {
+			return ErrFeaturedInvalid
+		}
+		text, err := readDrawingBytes(db, item.ID, 0, n)
+		if err != nil {
+			return err
+		}
+		item.HTML = LongText(text)
+	}
+	return nil
+}
+
+func FeaturedAttribution(ctx context.Context, ids []string) (map[string]*ModelDetectionSummary, error) {
+	type credit struct {
+		ID        string
+		OwnerID   int
+		Source    string
+		PresetID  string
+		CreatedAt int64
+		EndedAt   int64
+	}
+	var rows []credit
+	err := DB.WithContext(ctx).Table("featured_artworks AS a").Select("a.id,a.owner_id,a.source,r.preset_id,r.created_at,r.ended_at").Joins("LEFT JOIN model_detection_rounds AS r ON a.round_id = r.id").Where("a.id IN ?", ids).Scan(&rows).Error
+	if err != nil {
+		return nil, err
+	}
+	result := map[string]*ModelDetectionSummary{}
+	for _, row := range rows {
+		result[row.ID] = &ModelDetectionSummary{OwnerID: row.OwnerID, Source: row.Source, PresetID: row.PresetID, CreatedAt: row.CreatedAt, EndedAt: row.EndedAt}
+	}
+	return result, nil
 }

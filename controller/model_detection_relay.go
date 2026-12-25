@@ -19,6 +19,7 @@ import (
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	"github.com/QuantumNous/new-api/relaykit/dto"
 	"github.com/QuantumNous/new-api/relaykit/types"
+	"github.com/QuantumNous/new-api/service"
 	"github.com/gin-gonic/gin"
 )
 
@@ -65,6 +66,8 @@ type modelDetectionSampleResult struct {
 type modelDetectionSampleKey struct{}
 
 type detectionSampleOptions struct {
+	settings        model.DrawingSettings
+	progress        func(string) error
 	stream, relaxed bool
 	drawing         bool
 	responses       bool
@@ -138,6 +141,7 @@ type modelDetectionResponseWriter struct {
 	reply                     strings.Builder
 	terminal, invalid, enough bool
 	budgetCut                 bool
+	failure                   string
 	outcome                   relaycommon.StreamOutcome
 	diagnostics               *relaycommon.ModelDetectionDiagnostics
 }
@@ -150,7 +154,12 @@ func (w *modelDetectionResponseWriter) Write(data []byte) (int, error) {
 		return w.responsesWSResponseWriter.Write(data)
 	}
 	w.WriteHeader(http.StatusOK)
-	if len(data) > (256<<10)-len(w.pending) {
+	frameLimit := 256 << 10
+	if w.options.drawing {
+		frameLimit = 6*w.options.drawingLimit() + (1 << 20)
+	}
+	if len(data) > frameLimit-len(w.pending) {
+		w.failure = "event_limit"
 		w.invalid = true
 		return 0, errors.New("detection stream frame too large")
 	}
@@ -192,7 +201,19 @@ func (w *modelDetectionResponseWriter) consumeFrame(frame string) {
 		w.invalid = true
 		return
 	}
-	if text != "" && !w.enough {
+	if text != "" && w.options.drawing {
+		if len(text) > w.options.drawingLimit()-w.reply.Len() {
+			w.invalid = true
+			w.failure = "content_limit"
+			return
+		}
+		w.reply.WriteString(text)
+		if w.options.progress != nil && w.options.progress(text) != nil {
+			w.invalid = true
+			w.failure = "storage_failed"
+			return
+		}
+	} else if text != "" && !w.enough {
 		if len(text) > detectionTextLimit-w.reply.Len() {
 			w.invalid = true
 			return
@@ -244,10 +265,54 @@ func capDetectionReply(text string, expected int, finished bool) (string, bool) 
 
 func (w *modelDetectionResponseWriter) Flush() { w.WriteHeader(http.StatusOK) }
 
+func (o detectionSampleOptions) drawingLimit() int {
+	if o.settings.MaxBytes > 0 {
+		return o.settings.MaxBytes
+	}
+	return model.DefaultDrawingSettings().MaxBytes
+}
+
+func drawingTokenBudget(settings model.DrawingSettings, mapped, prompt string) uint {
+	cap, known := settings.Models[mapped]
+	if !known {
+		switch mapped {
+		case "gpt-4o", "gpt-4o-mini", "gpt-4o-2024-08-06", "gpt-4o-2024-11-20":
+			cap = model.DrawingCapacity{Output: 16384, Context: 128000}
+		case "gpt-4.1", "gpt-4.1-mini", "gpt-4.1-nano":
+			cap = model.DrawingCapacity{Output: 32768, Context: 1047576}
+		default:
+			cap.Output = 8192
+		}
+	}
+	limit := min(int(relay.ModelDetectionTokenBudget(true)), cap.Output)
+	if settings.MaxTokens > 0 {
+		limit = min(limit, settings.MaxTokens)
+	}
+	if cap.Context > 0 {
+		limit = min(limit, cap.Context-service.CountTokenInput(prompt, mapped)-16)
+	}
+	return uint(max(0, limit))
+}
+
+var errDrawingIdle = errors.New("drawing response idle")
+
+func drawingIdleContext(parent context.Context, idle time.Duration) (context.Context, func(), func()) {
+	ctx, cancel := context.WithCancelCause(parent)
+	timer := time.AfterFunc(idle, func() { cancel(errDrawingIdle) })
+	return ctx, func() { timer.Reset(idle) }, func() { timer.Stop(); cancel(nil) }
+}
+
 func runModelDetectionSample(ctx context.Context, user *model.UserBase, token *model.Token, target *modelDetectionTarget, prompt string, options detectionSampleOptions) modelDetectionSampleResult {
 	writer := &modelDetectionResponseWriter{responsesWSResponseWriter: responsesWSResponseWriter{header: make(http.Header)}, options: options}
 	if options.drawing {
-		writer.diagnostics = &relaycommon.ModelDetectionDiagnostics{Stage: relaycommon.ModelDetectionStageUnknown}
+		if options.settings.Seconds == 0 {
+			options.settings = model.DefaultDrawingSettings()
+		}
+		idle := time.Duration(options.settings.IdleSeconds) * time.Second
+		var activity, stop func()
+		ctx, activity, stop = drawingIdleContext(ctx, idle)
+		defer stop()
+		writer.diagnostics = &relaycommon.ModelDetectionDiagnostics{Stage: relaycommon.ModelDetectionStageUnknown, TokenBudget: drawingTokenBudget(options.settings, target.mapped, prompt), MaxBytes: options.drawingLimit(), Idle: idle, Activity: activity}
 	}
 	result := modelDetectionSampleResult{diagnostics: writer.diagnostics}
 	call := &modelDetectionSampleCall{writer: writer, user: user, token: token, target: target, prompt: prompt, stream: options.stream, responses: options.responses}
@@ -256,6 +321,13 @@ func runModelDetectionSample(ctx context.Context, user *model.UserBase, token *m
 		Messages:  []dto.Message{{Role: "user", Content: prompt}},
 		MaxTokens: common.GetPointer(relay.ModelDetectionTokenBudget(options.drawing)),
 		Stream:    common.GetPointer(options.stream),
+	}
+	if options.drawing {
+		if writer.diagnostics.TokenBudget == 0 {
+			result.failure = detectionRejected
+			return result
+		}
+		requestBody.MaxTokens = common.GetPointer(writer.diagnostics.TokenBudget)
 	}
 	if options.stream {
 		requestBody.StreamOptions = &dto.StreamOptions{IncludeUsage: true}
@@ -276,15 +348,24 @@ func runModelDetectionSample(ctx context.Context, user *model.UserBase, token *m
 	ctxErr := ctx.Err()
 	var stage relaycommon.ModelDetectionStage
 	switch {
+	case options.drawing && errors.Is(context.Cause(ctx), errDrawingIdle):
+		stage = relaycommon.ModelDetectionStageLocalTimeout
+		result.failure = "idle_timeout"
 	case errors.Is(ctxErr, context.DeadlineExceeded):
 		stage = relaycommon.ModelDetectionStageLocalTimeout
 		result.failure = detectionTimeout
-		if result.reply != "" {
+		if !options.drawing && result.reply != "" {
 			result.failure = detectionBudgetCut
 		}
 	case ctxErr != nil:
 		stage = relaycommon.ModelDetectionStageLocalCancel
 		result.failure = detectionStopped
+	case options.drawing && writer.failure != "":
+		result.failure = writer.failure
+		stage = relaycommon.ModelDetectionStageReplyValidation
+	case options.drawing && writer.diagnostics.StreamLimit:
+		result.failure = "event_limit"
+		stage = relaycommon.ModelDetectionStageResponseRead
 	case writer.status == http.StatusTooManyRequests:
 		result.failure = detectionRateLimited
 	case writer.status != http.StatusOK:
@@ -302,7 +383,26 @@ func runModelDetectionSample(ctx context.Context, user *model.UserBase, token *m
 		if options.stream {
 			normalEnd := writer.outcome.EndReason == relaycommon.StreamEndReasonDone || writer.outcome.EndReason == relaycommon.StreamEndReasonEOF
 			unfinished := writer.outcome.ExpectsTerminal && writer.outcome.Response != relaycommon.ResponseOutcomeCompleted
-			if writer.budgetCut && !writer.enough {
+			if options.drawing {
+				switch {
+				case writer.budgetCut:
+					result.failure = detectionBudgetCut
+				case writer.outcome.EndReason == relaycommon.StreamEndReasonTimeout:
+					result.failure = "idle_timeout"
+				case writer.outcome.EndReason == relaycommon.StreamEndReasonScannerErr:
+					result.failure = "stream_interrupted"
+				case writer.outcome.Response == relaycommon.ResponseOutcomeFailed:
+					result.failure = detectionUpstreamError
+				case unfinished || !writer.terminal:
+					result.failure = "missing_terminal"
+				case writer.invalid || writer.outcome.HasErrors || !normalEnd:
+					result.failure = detectionIncomplete
+				case strings.TrimSpace(result.reply) == "":
+					result.failure = "empty_output"
+				case featuredMarkup(result.reply) == "":
+					result.failure = "invalid_artwork"
+				}
+			} else if writer.budgetCut && !writer.enough {
 				result.failure = detectionBudgetCut
 			} else if writer.invalid || writer.outcome.HasErrors || writer.outcome.Response == relaycommon.ResponseOutcomeFailed || unfinished || !normalEnd || (!writer.terminal && !writer.enough) || strings.TrimSpace(result.reply) == "" {
 				result.failure = detectionIncomplete
@@ -323,6 +423,9 @@ func runModelDetectionSample(ctx context.Context, user *model.UserBase, token *m
 		if result.failure != "" {
 			stage = relaycommon.ModelDetectionStageReplyValidation
 		}
+	}
+	if options.drawing && result.failure == detectionUpstreamError && writer.diagnostics.Stage == relaycommon.ModelDetectionStageRequestTransport {
+		result.failure = "transport_failed"
 	}
 	if result.diagnostics != nil && stage != "" {
 		result.diagnostics.Stage = stage

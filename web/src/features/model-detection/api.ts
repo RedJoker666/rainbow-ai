@@ -1,3 +1,4 @@
+import type { TFunction } from 'i18next'
 import { z } from 'zod'
 
 import { getFreshAuthHeaders } from '@/lib/auth-session'
@@ -242,4 +243,22 @@ export async function runDetection(
   } finally {
     void reader.cancel().catch(() => {})
   }
+}
+
+export function detectionKeyItems(keys: DetectionKeyOption[], t: TFunction) {
+  const labels = keys.map((item) =>
+    item.name === item.group && item.name
+      ? item.name
+      : `${item.name || t('Unnamed key')} · ${item.group || t('Inherited group')}`
+  )
+  const seen = new Set<string>(),
+    duplicates = new Set<string>()
+  for (const label of labels) {
+    if (seen.has(label)) duplicates.add(label)
+    seen.add(label)
+  }
+  return keys.map((item, i) => ({
+    value: String(item.id),
+    label: labels[i] + (duplicates.has(labels[i]) ? ' #' + item.id : ''),
+  }))
 }

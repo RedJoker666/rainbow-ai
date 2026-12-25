@@ -21,6 +21,7 @@ import {
 import { Switch } from '@/components/ui/switch'
 
 import {
+  detectionKeyItems,
   getDetectionKeyModels,
   getDetectionKeys,
   getDetectionPreview,
@@ -131,10 +132,7 @@ export function FingerprintWorkbench(
   })
   const keys = keysQuery.data?.items ?? []
   const models = modelsQuery.data ?? []
-  const keyItems = keys.map((item) => ({
-    value: String(item.id),
-    label: `${item.name || t('Unnamed key')} · ${item.group || t('Inherited group')}`,
-  }))
+  const keyItems = detectionKeyItems(keys, t)
   const selectedKey = keys.find((item) => item.id === keyId)
   const canStart =
     Boolean(preview && selectedKey) &&
@@ -224,109 +222,87 @@ export function FingerprintWorkbench(
   const workbench = (
     <div className='mx-auto flex w-full max-w-7xl flex-col gap-6'>
       <section className='space-y-4 border-b pb-5'>
-        <p className='text-muted-foreground max-w-2xl text-sm'>
-          {t(
-            'Detection sends up to three requests to the selected model. Standard usage charges apply.'
-          )}
-        </p>
-        <div className='grid gap-3 sm:grid-cols-[minmax(0,1fr)_minmax(0,1fr)_auto] sm:items-end'>
-          <div className='grid min-w-0 gap-1.5'>
-            <span className='text-sm font-medium'>{t('API key')}</span>
-            <Select
-              items={keyItems}
-              value={keyId === undefined ? '' : String(keyId)}
-              onValueChange={(value) => {
-                const next = keys.find((item) => String(item.id) === value)
-                setKeyId(next?.id)
-                setModel('')
-                reset()
-              }}
-              disabled={busy || keys.length === 0}
-            >
-              <SelectTrigger aria-label={t('API key')} className='w-full'>
-                <SelectValue placeholder={t('Select an API key')} />
-              </SelectTrigger>
-              <SelectContent alignItemWithTrigger={false}>
-                {keyItems.map((item) => (
-                  <SelectItem key={item.value} value={item.value}>
-                    {item.label}
-                  </SelectItem>
-                ))}
-              </SelectContent>
-            </Select>
-          </div>
-          <div className='grid min-w-0 gap-1.5'>
-            <span className='text-sm font-medium'>{t('Model')}</span>
-            <Select
-              items={models}
-              value={model}
-              onValueChange={(value) => {
-                setModel(value ?? '')
-                reset()
-              }}
-              disabled={busy || models.length === 0 || modelsQuery.isError}
-            >
-              <SelectTrigger aria-label={t('Model')} className='w-full'>
-                <SelectValue placeholder={t('Select a model')} />
-              </SelectTrigger>
-              <SelectContent alignItemWithTrigger={false}>
-                {models.map((item) => (
-                  <SelectItem key={item.value} value={item.value}>
-                    {item.label}
-                  </SelectItem>
-                ))}
-              </SelectContent>
-            </Select>
-          </div>
-          {running ? (
-            <Button
-              type='button'
-              variant='outline'
-              onClick={() => abortRef.current?.abort()}
-            >
-              {t('Stop detection')}
-            </Button>
-          ) : (
-            <Button type='button' onClick={start} disabled={!canStart}>
-              {t('Start detection')}
-            </Button>
-          )}
-        </div>
-        {keysQuery.isSuccess && keys.length === 0 && (
-          <p role='status' className='text-muted-foreground text-sm'>
-            {t('No API key yet')}
-          </p>
-        )}
-        {keyId !== undefined &&
-          modelsQuery.isSuccess &&
-          models.length === 0 && (
-            <p role='status' className='text-muted-foreground text-sm'>
-              {t('No detectable models are available for this API key.')}
-            </p>
-          )}
-        {(keysQuery.isError || modelsQuery.isError) && (
-          <p role='alert' className='text-destructive text-sm'>
-            {t('Could not load detection options.')}
-          </p>
-        )}
         <Collapsible>
-          <CollapsibleTrigger
-            render={
+          <div className='grid min-w-0 gap-3 sm:grid-cols-2 sm:items-end xl:grid-cols-[minmax(0,1fr)_minmax(0,1fr)_auto_auto]'>
+            <div className='grid min-w-0 gap-1.5'>
+              <span className='text-sm font-medium'>{t('API key')}</span>
+              <Select
+                items={keyItems}
+                value={keyId === undefined ? '' : String(keyId)}
+                onValueChange={(value) => {
+                  const next = keys.find((item) => String(item.id) === value)
+                  setKeyId(next?.id)
+                  setModel('')
+                  reset()
+                }}
+                disabled={busy || keys.length === 0}
+              >
+                <SelectTrigger aria-label={t('API key')} className='w-full'>
+                  <SelectValue placeholder={t('Select an API key')} />
+                </SelectTrigger>
+                <SelectContent alignItemWithTrigger={false}>
+                  {keyItems.map((item) => (
+                    <SelectItem key={item.value} value={item.value}>
+                      {item.label}
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+            </div>
+            <div className='grid min-w-0 gap-1.5'>
+              <span className='text-sm font-medium'>{t('Model')}</span>
+              <Select
+                items={models}
+                value={model}
+                onValueChange={(value) => {
+                  setModel(value ?? '')
+                  reset()
+                }}
+                disabled={busy || models.length === 0 || modelsQuery.isError}
+              >
+                <SelectTrigger aria-label={t('Model')} className='w-full'>
+                  <SelectValue placeholder={t('Select a model')} />
+                </SelectTrigger>
+                <SelectContent alignItemWithTrigger={false}>
+                  {models.map((item) => (
+                    <SelectItem key={item.value} value={item.value}>
+                      {item.label}
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+            </div>
+            <CollapsibleTrigger
+              render={
+                <Button
+                  type='button'
+                  variant='outline'
+
+                  className='group'
+                />
+              }
+            >
+              <Settings2 aria-hidden='true' />
+              {t('Detection settings')}
+              <ChevronDown
+                aria-hidden='true'
+                className='group-aria-expanded:rotate-180'
+              />
+            </CollapsibleTrigger>
+            {running ? (
               <Button
                 type='button'
-                variant='ghost'
-                size='sm'
-                className='group'
-              />
-            }
-          >
-            <Settings2 aria-hidden='true' />
-            {t('Detection settings')}
-            <ChevronDown
-              aria-hidden='true'
-              className='group-aria-expanded:rotate-180'
-            />
-          </CollapsibleTrigger>
+                variant='outline'
+                onClick={() => abortRef.current?.abort()}
+              >
+                {t('Stop detection')}
+              </Button>
+            ) : (
+              <Button type='button' onClick={start} disabled={!canStart}>
+                {t('Start detection')}
+              </Button>
+            )}
+          </div>
           <CollapsibleContent>
             <div className='bg-muted/30 mt-2 flex flex-wrap items-center gap-x-6 gap-y-3 rounded-md border px-4 py-3'>
               {(
@@ -354,6 +330,31 @@ export function FingerprintWorkbench(
             </div>
           </CollapsibleContent>
         </Collapsible>
+        <p className='text-muted-foreground text-xs leading-5'>
+          {t(
+            'Detection sends up to three requests to the selected model. Standard usage charges apply.'
+          )}{' '}
+          {t(
+            'Signed-in users can view saved results. Your username is masked.'
+          )}
+        </p>
+        {keysQuery.isSuccess && keys.length === 0 && (
+          <p role='status' className='text-muted-foreground text-sm'>
+            {t('No API key yet')}
+          </p>
+        )}
+        {keyId !== undefined &&
+          modelsQuery.isSuccess &&
+          models.length === 0 && (
+            <p role='status' className='text-muted-foreground text-sm'>
+              {t('No detectable models are available for this API key.')}
+            </p>
+          )}
+        {(keysQuery.isError || modelsQuery.isError) && (
+          <p role='alert' className='text-destructive text-sm'>
+            {t('Could not load detection options.')}
+          </p>
+        )}
         {serial && (
           <p role='status' className='text-muted-foreground text-sm'>
             {t(

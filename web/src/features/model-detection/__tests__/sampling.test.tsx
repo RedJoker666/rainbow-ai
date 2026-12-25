@@ -251,8 +251,7 @@ it.each([
   }
 )
 
-it('shows calibrated confidence and expands the reference ranking beyond the first eight candidates', async () => {
-  const user = userEvent.setup()
+it('shows eight ranked references and toggles the full list with its total', async () => {
   render(
     <Report
       report={{
@@ -272,13 +271,13 @@ it('shows calibrated confidence and expands the reference ranking beyond the fir
   expect(screen.getAllByText('99.4%')).toHaveLength(2)
   const ranking = screen.getByRole('list', { name: 'Reference candidates' })
   expect(within(ranking).getAllByRole('listitem')).toHaveLength(8)
-  const showAll = screen.getByRole('button', { name: 'Show all 9 candidates' })
-  expect(showAll).toHaveAttribute('aria-expanded', 'false')
-  await user.click(showAll)
-  expect(within(ranking).getAllByRole('listitem')).toHaveLength(9)
-  const collapse = screen.getByRole('button', { name: 'Collapse' })
-  expect(collapse).toHaveAttribute('aria-expanded', 'true')
-  await user.click(collapse)
+  const toggle = screen.getByRole('button', { name: 'Show all 9 candidates' })
+  expect(toggle).toHaveAttribute('aria-expanded', 'false')
+  const user = userEvent.setup()
+  await user.click(toggle)
+  expect(toggle).toHaveAttribute('aria-expanded', 'true')
+  expect(within(ranking).getByText('Reference 9')).toBeVisible()
+  await user.click(screen.getByRole('button', { name: 'Collapse' }))
   expect(within(ranking).getAllByRole('listitem')).toHaveLength(8)
 })
 

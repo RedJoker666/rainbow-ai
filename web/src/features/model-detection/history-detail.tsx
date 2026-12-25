@@ -1,28 +1,31 @@
 import { useQuery } from '@tanstack/react-query'
-import { useEffect, useState } from 'react'
+import { lazy, Suspense, useEffect, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 
+import { CopyButton } from '@/components/copy-button'
+import { ErrorState } from '@/components/error-state'
+import { LoadingState } from '@/components/loading-state'
 import { StatusBadge } from '@/components/status-badge'
-import {
-  Sheet,
-  SheetContent,
-  SheetDescription,
-  SheetHeader,
-  SheetTitle,
-} from '@/components/ui/sheet'
+import { Button } from '@/components/ui/button'
+import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { toIntlLocale } from '@/i18n/languages'
 import { formatNumber } from '@/lib/format'
 import { cn } from '@/lib/utils'
 
 import { extractDrawingMarkup } from './drawing-markup'
 import { DrawingPreview } from './drawing-preview'
+import { useFeaturedScope } from './featured-api'
+import { StaticCover } from './featured-carousel'
 import {
   getDetectionArtwork,
   getDetectionDetail,
   historyKey,
   type DetectionRound,
+  type DetectionDetail,
+  type HistoryFilters,
 } from './history-api'
 import {
+  authorLabel,
   drawingPresetTitle,
   drawingReviewEntries,
   executionLabel,
@@ -111,76 +114,125 @@ export function DrawingThumbnail(props: {
   )
 }
 
-// Picks the right preview for a round: an HTML model reply renders a live frame
-// from its detail payload, while raster rounds use the stored PNG.
-export function RoundThumbnail(props: {
+export function RoundThumbnail({
+  round,
+}: {
   round: DetectionRound
   width?: number
-  fill?: boolean
-  className?: string
 }) {
-  const width = props.width ?? 320
-  const height = Math.round((width * 9) / 16)
-  const isHtml = props.round.result === 'html'
-  const query = useQuery({
-    queryKey: [...historyKey, 'detail', props.round.id],
-    queryFn: ({ signal }) => getDetectionDetail(props.round.id, signal),
-    enabled: isHtml,
-    staleTime: Infinity,
-    gcTime: 0,
-    retry: false,
-    meta: { errorToast: false },
-  })
-  if (!isHtml) {
-    return props.round.has_artwork ? (
-      <ArtworkImage id={props.round.id} thumbnail />
-    ) : null
-  }
-  if (query.isError) {
-    return (
-      <span className={cn('text-muted-foreground text-xs', props.className)}>
-        —
-      </span>
-    )
-  }
-  if (query.isPending || !query.data?.snapshot.reply) {
-    return props.fill ? (
-      <div
-        className={cn('w-full animate-pulse rounded bg-muted', props.className)}
-        style={{ aspectRatio: '16 / 9' }}
-      />
-    ) : (
-      <div
-        className={cn('animate-pulse rounded bg-muted', props.className)}
-        style={{ width, height }}
-      />
-    )
+  const { t } = useTranslation()
+  if (!round.has_artwork) return null
+  if (round.result === 'rendered') {
+    return <ArtworkImage id={round.id} thumbnail />
   }
   return (
-    <DrawingThumbnail
-      reply={query.data.snapshot.reply}
-      width={width}
-      fill={props.fill}
-      className={props.className}
-    />
+    <div className='bg-muted relative grid aspect-video place-items-center overflow-hidden rounded-lg text-xs'>
+      <span className='line-clamp-3 px-3 text-center font-medium'>
+        {drawingPresetTitle(t, round.preset_id ?? '', undefined, false) ||
+          round.model}
+      </span>
+      {round.featured_id && <StaticCover id={round.featured_id} />}
+    </div>
   )
 }
 
-export function HistoryDetail(props: {
+const CodeBlock = lazy(async () => ({
+  default: (await import('@/components/ai-elements/code-block')).CodeBlock,
+}))
+const FeaturedPublish = lazy(() => import('./featured-publish'))
+export function SourceCode({
+  value,
+  id,
+  draft = false,
+}: {
+  value: string
   id: string
-  onClose: () => void
-  returnFocus: () => HTMLElement | null
+  draft?: boolean
 }) {
+  const { t } = useTranslation()
+  const download = () => {
+    const url = URL.createObjectURL(
+      new Blob([value], { type: 'text/plain;charset=utf-8' })
+    )
+    const link = document.createElement('a')
+    link.href = url
+    link.download = `${id}.html`
+    link.click()
+    setTimeout(() => URL.revokeObjectURL(url), 1000)
+  }
+  const plain = (
+    <pre className='bg-muted max-h-[65vh] overflow-auto rounded-lg p-4 text-xs break-all whitespace-pre-wrap'>
+      {value}
+    </pre>
+  )
+  return (
+    <div className='grid min-w-0 gap-2'>
+      {!draft && (
+        <div className='flex justify-end gap-2'>
+          <CopyButton value={value} />
+          <Button size='sm' variant='outline' onClick={download}>
+            {t('Download')}
+          </Button>
+        </div>
+      )}
+      {value.length > 200000 ? (
+        plain
+      ) : (
+        <Suspense fallback={plain}>
+          <CodeBlock language='html' showLineNumbers code={value} />
+        </Suspense>
+      )}
+    </div>
+  )
+}
+
+export function ArtworkCanvas({ detail }: { detail: DetectionDetail }) {
+  const { t } = useTranslation()
+  const [revision, setRevision] = useState(0)
+  const [full, setFull] = useState(false)
+  const { round, snapshot } = detail
+  return (
+    <div
+      className={cn(
+        'bg-background grid min-w-0 content-center gap-2',
+        full && 'fixed inset-0 z-50 p-4'
+      )}
+    >
+      <div className='relative aspect-video max-h-[85dvh] min-w-0 overflow-hidden rounded-xl border bg-white'>
+        {snapshot.reply ? (
+          <DrawingPreview
+            mode='interactive'
+            key={revision}
+            restricted={Boolean(snapshot.template_version)}
+            technology={snapshot.technology}
+            markup={extractDrawingMarkup(snapshot.reply)}
+          />
+        ) : (
+          <ArtworkImage id={round.id} className='size-full object-contain' />
+        )}
+      </div>
+      <div className='flex flex-wrap justify-end gap-2'>
+        {snapshot.reply && (
+          <Button
+            size='sm'
+            variant='outline'
+            onClick={() => setRevision((v) => v + 1)}
+          >
+            {t('Reload preview')}
+          </Button>
+        )}
+        <Button size='sm' variant='outline' onClick={() => setFull(!full)}>
+          {full ? t('Exit fullscreen') : t('Fullscreen')}
+        </Button>
+      </div>
+    </div>
+  )
+}
+
+function FingerprintResult({ detail }: { detail: DetectionDetail }) {
   const { t, i18n } = useTranslation()
   const locale = toIntlLocale(i18n.resolvedLanguage || i18n.language)
-  const query = useQuery({
-    queryKey: [...historyKey, 'detail', props.id],
-    queryFn: ({ signal }) => getDetectionDetail(props.id, signal),
-    enabled: Boolean(props.id),
-    meta: { errorToast: false },
-  })
-  const detail = query.data
-  const round = detail?.round
+  const { round, snapshot } = detail
   const sampleStateLabel = (sample: {
     state: string
     used: boolean
@@ -195,170 +247,290 @@ export function HistoryDetail(props: {
     return t('Not scored')
   }
   return (
-    <Sheet
-      open={Boolean(props.id)}
-      onOpenChange={(open) => {
-        if (!open) props.onClose()
-      }}
+    <>
+      {round.failure && <p>{failureLabel(t, round.failure)}</p>}
+      {!round.failure && !snapshot.report && !snapshot.samples?.length && (
+        <p>{resultLabel(t, round) ?? executionLabel(t, round.execution)}</p>
+      )}
+      {snapshot.samples && (
+        <ul className='grid gap-2' aria-label={t('Samples')}>
+          {snapshot.samples.map((sample) => (
+            <li
+              key={sample.index}
+              className='flex flex-wrap items-center justify-between gap-2 border-b pb-2'
+            >
+              <span>
+                {t('Sample {{index}}', {
+                  index: formatNumber(sample.index, locale),
+                })}
+              </span>
+              <span className='font-mono tabular-nums'>
+                {formatNumber(sample.parsed, locale)} /{' '}
+                {formatNumber(sample.expected, locale)}
+              </span>
+              <span>{sampleStateLabel(sample)}</span>
+            </li>
+          ))}
+        </ul>
+      )}
+      {snapshot.report && <Report report={snapshot.report} />}
+    </>
+  )
+}
+
+export function InlineFingerprintDetail({ id }: { id: string }) {
+  const { t } = useTranslation()
+  const scope = useFeaturedScope()
+  const query = useQuery({
+    queryKey: [...historyKey, 'fingerprint', scope, id],
+    queryFn: ({ signal }) => getDetectionDetail(id, signal),
+    staleTime: 30_000,
+    gcTime: 30_000,
+    retry: false,
+    refetchInterval: (q) =>
+      q.state.data?.round.execution === 'running' ? 5000 : false,
+    meta: { errorToast: false },
+  })
+  if (query.isPending) return <LoadingState inline message={t('Loading')} />
+  if (query.isError) {
+    return (
+      <ErrorState
+        className='min-h-0'
+        title={t('Could not load detection history.')}
+        onRetry={() => void query.refetch()}
+      />
+    )
+  }
+  return <FingerprintResult detail={query.data} />
+}
+
+export function HistoryDetail(props: {
+  id: string
+  onClose: () => void
+  filters?: HistoryFilters
+  onNavigate: (id: string) => void
+  onRetry: (round: DetectionRound) => void
+  onCompare: (id: string) => void
+}) {
+  const { t, i18n } = useTranslation()
+  const locale = toIntlLocale(i18n.resolvedLanguage || i18n.language)
+  const query = useQuery({
+    queryKey: [...historyKey, 'detail', props.id, props.filters],
+    queryFn: ({ signal }) =>
+      getDetectionDetail(props.id, signal, props.filters),
+    enabled: Boolean(props.id),
+    gcTime: 0,
+    refetchInterval: (q) =>
+      q.state.data?.round.execution === 'running' ? 5000 : false,
+    meta: { errorToast: false },
+  })
+  const detail = query.data
+  const round = detail?.round
+  const admin = useFeaturedScope(true)
+  const shareLink = new URL('/model-detection', window.location.origin)
+  shareLink.searchParams.set('tab', round?.kind ?? 'all')
+  shareLink.searchParams.set('round', props.id)
+  const [publish, setPublish] = useState(false)
+  if (!props.id) return null
+  return (
+    <article
+      aria-label={round?.model ?? t('Detection details')}
+      className='mx-auto grid w-full max-w-6xl min-w-0 grid-cols-1 gap-4'
     >
-      <SheetContent
-        finalFocus={props.returnFocus}
-        className='w-full gap-0 overflow-y-auto sm:max-w-2xl'
-      >
-        <SheetHeader className='border-b pr-14'>
-          <SheetTitle>{round?.model ?? t('Detection details')}</SheetTitle>
-          <SheetDescription>
-            {round
-              ? `${round.group} · ${roundTime(round.created_at, locale)}`
-              : t('Detection details')}
-          </SheetDescription>
-        </SheetHeader>
-        <div className='grid gap-5 p-4 sm:p-6'>
-          {query.isPending && <p role='status'>{t('Loading')}</p>}
-          {query.isError && (
-            <p role='alert'>{t('Could not load detection history.')}</p>
+      <header className='flex flex-wrap items-center gap-2 border-b pb-4'>
+        <Button variant='outline' onClick={props.onClose}>
+          {t('Back')}
+        </Button>
+        <div className='mr-auto min-w-0'>
+          <h2 className='text-lg font-semibold break-all'>{round?.model}</h2>
+          {round && (
+            <p className='text-muted-foreground text-xs'>
+              {round.group} · {authorLabel(t, round)} ·{' '}
+              {roundTime(round.created_at, locale)}
+            </p>
           )}
-          {detail && round && (
-            <>
-              <div className='flex flex-wrap items-center gap-2'>
-                <span>
-                  {round.kind === 'fingerprint'
-                    ? t('Fingerprint detection')
-                    : t('Drawing detection')}
-                </span>
+        </div>
+        <Button
+          variant='outline'
+          disabled={!detail?.older}
+          onClick={() => detail?.older && props.onNavigate(detail.older)}
+        >
+          {t('Previous round')}
+        </Button>
+        <Button
+          variant='outline'
+          disabled={!detail?.newer}
+          onClick={() => detail?.newer && props.onNavigate(detail.newer)}
+        >
+          {t('Next round')}
+        </Button>
+        <CopyButton value={shareLink.href} aria-label={t('Copy link')} />
+      </header>
+      <div className='grid min-w-0 grid-cols-1 gap-4'>
+        {query.isPending && <p role='status'>{t('Loading')}</p>}
+        {query.isError && (
+          <p role='alert'>{t('Could not load detection history.')}</p>
+        )}
+        {detail && round && (
+          <>
+            <div className='flex flex-wrap items-center gap-2'>
+              <span>
+                {round.kind === 'fingerprint'
+                  ? t('Fingerprint detection')
+                  : t('Drawing detection')}
+              </span>
+              <StatusBadge
+                copyable={false}
+                variant={roundTone(round)}
+                label={executionLabel(t, round.execution)}
+              />
+              {resultLabel(t, round) && (
                 <StatusBadge
                   copyable={false}
                   variant={roundTone(round)}
-                  label={executionLabel(t, round.execution)}
+                  label={resultLabel(t, round)}
                 />
-                {resultLabel(t, round) && (
-                  <StatusBadge
-                    copyable={false}
-                    variant={roundTone(round)}
-                    label={resultLabel(t, round)}
-                  />
+              )}
+            </div>
+            {round.preset_id && (
+              <p className='text-muted-foreground'>
+                {drawingPresetTitle(
+                  t,
+                  round.preset_id,
+                  detail.snapshot.preset_title,
+                  detail.snapshot.custom_review
+                )}{' '}
+                · {t('Version')} {round.preset_version}
+              </p>
+            )}
+            {detail.snapshot.elapsed_ms !== undefined && (
+              <p>
+                {t('Elapsed time')} ·{' '}
+                {formatNumber(detail.snapshot.elapsed_ms / 1000, locale)} s
+              </p>
+            )}
+            {round.kind === 'drawing' && (
+              <>
+                {round.has_artwork ? (
+                  <ArtworkCanvas detail={detail} />
+                ) : (
+                  round.execution === 'completed' && (
+                    <p>{t('Artwork expired')}</p>
+                  )
                 )}
-              </div>
-              {round.preset_id && (
-                <p className='text-muted-foreground'>
-                  {drawingPresetTitle(
-                    t,
-                    round.preset_id,
-                    detail.snapshot.preset_title,
-                    detail.snapshot.custom_review
-                  )}{' '}
-                  · {t('Version')} {round.preset_version}
-                </p>
-              )}
-              {detail.snapshot.elapsed_ms !== undefined && (
-                <p>
-                  {t('Elapsed time')} ·{' '}
-                  {formatNumber(detail.snapshot.elapsed_ms / 1000, locale)} s
-                </p>
-              )}
-              {detail.snapshot.reply ? (
-                <HtmlArtworkPreview reply={detail.snapshot.reply} />
-              ) : (
-                round.has_artwork && <ArtworkImage id={round.id} />
-              )}
-              {detail.snapshot.reply && (
-                <details className='grid gap-2 rounded border p-3 text-sm'>
-                  <summary className='cursor-pointer font-medium'>
-                    {t('View source')}
-                  </summary>
-                  <pre className='bg-muted mt-2 max-h-96 overflow-auto rounded p-3 text-xs break-all whitespace-pre-wrap'>
-                    {detail.snapshot.reply}
-                  </pre>
-                </details>
-              )}
-              {detail.snapshot.prompt && (
-                <details className='grid rounded border p-3 text-sm'>
-                  <summary className='cursor-pointer font-medium'>
-                    {t('Prompt sent to the model')}
-                  </summary>
-                  <p className='mt-2 whitespace-pre-wrap'>
-                    {detail.snapshot.prompt}
-                  </p>
-                </details>
-              )}
-              {detail.snapshot.visual_review?.length ? (
-                <section className='grid gap-2 text-sm'>
-                  <h3 className='font-medium'>
-                    {t('Visual review checklist')}
-                  </h3>
-                  <ul className='text-muted-foreground list-disc ps-4'>
-                    {drawingReviewEntries(
-                      t,
-                      detail.snapshot.visual_review,
-                      detail.snapshot.custom_review
-                    ).map((entry) => (
-                      <li
-                        key={entry.key}
-                        className='break-words whitespace-pre-wrap'
-                      >
-                        {entry.label}
-                      </li>
-                    ))}
-                  </ul>
-                </section>
-              ) : null}
-              {round.failure && (
-                <p className='text-muted-foreground'>
-                  {failureLabel(t, round.failure)}
-                </p>
-              )}
-              {detail.snapshot.checks && (
-                <ul className='grid gap-2' aria-label={t('Drawing checks')}>
-                  {detail.snapshot.checks.map((check) => (
-                    <li
-                      key={check.rule}
-                      className='flex items-center justify-between gap-2 border-b pb-2'
+                <div className='flex flex-wrap gap-2'>
+                  <Button
+                    variant='outline'
+                    onClick={() => props.onRetry(round)}
+                  >
+                    {t('Run again')}
+                  </Button>
+                  {round.has_artwork && (
+                    <Button
+                      variant='outline'
+                      onClick={() => props.onCompare(round.id)}
                     >
-                      <span>
-                        {check.rule === 'svg_allowlist' &&
-                          t('Allowed SVG elements and attributes')}
-                        {check.rule === 'animated_raster' &&
-                          t('Animated raster preview with visible motion')}
-                        {check.rule === 'static_png_512' &&
-                          t('Static PNG, 512 × 512')}
-                      </span>
-                      <StatusBadge
-                        copyable={false}
-                        variant={check.passed ? 'success' : 'danger'}
-                        label={check.passed ? t('Passed') : t('Failed')}
+                      {t('Compare')}
+                    </Button>
+                  )}
+                  {Boolean(admin) &&
+                    round.has_artwork &&
+                    !round.featured_id && (
+                      <Button onClick={() => setPublish(true)}>
+                        {t('Set as featured')}
+                      </Button>
+                    )}
+                  {round.featured_id && <span>{t('Featured artwork')}</span>}
+                  {Boolean(admin) && publish && (
+                    <Suspense>
+                      <FeaturedPublish
+                        roundID={round.id}
+                        onClose={() => setPublish(false)}
                       />
-                    </li>
-                  ))}
-                </ul>
-              )}
-              {detail.snapshot.samples && (
-                <ul className='grid gap-2' aria-label={t('Samples')}>
-                  {detail.snapshot.samples.map((sample) => (
-                    <li
-                      key={sample.index}
-                      className='flex flex-wrap items-center justify-between gap-2 border-b pb-2'
-                    >
-                      <span>
-                        {t('Sample {{index}}', {
-                          index: formatNumber(sample.index, locale),
-                        })}
-                      </span>
-                      <span className='font-mono tabular-nums'>
-                        {formatNumber(sample.parsed, locale)} /{' '}
-                        {formatNumber(sample.expected, locale)}
-                      </span>
-                      <span>{sampleStateLabel(sample)}</span>
-                    </li>
-                  ))}
-                </ul>
-              )}
-              {detail.snapshot.report && (
-                <Report report={detail.snapshot.report} />
-              )}
-            </>
-          )}
-        </div>
-      </SheetContent>
-    </Sheet>
+                    </Suspense>
+                  )}
+                </div>
+                <Tabs defaultValue='requirements' className='min-w-0'>
+                  <TabsList
+                    variant='line'
+                    className='w-full justify-start overflow-auto'
+                  >
+                    <TabsTrigger value='requirements'>
+                      {t('Visual review checklist')}
+                    </TabsTrigger>
+                    <TabsTrigger value='prompt'>
+                      {t('Prompt sent to the model')}
+                    </TabsTrigger>
+                    {detail.snapshot.reply && (
+                      <TabsTrigger value='code'>{t('View source')}</TabsTrigger>
+                    )}
+                  </TabsList>
+                  <TabsContent value='requirements'>
+                    <ul className='grid list-disc gap-2 ps-5 text-sm'>
+                      {drawingReviewEntries(
+                        t,
+                        detail.snapshot.visual_review ?? [],
+                        detail.snapshot.custom_review
+                      ).map((entry) => (
+                        <li key={entry.key}>{entry.label}</li>
+                      ))}
+                    </ul>
+                  </TabsContent>
+                  <TabsContent value='prompt'>
+                    {detail.snapshot.prompt ? (
+                      <>
+                        <CopyButton value={detail.snapshot.prompt} />
+                        <p className='break-all whitespace-pre-wrap'>
+                          {detail.snapshot.prompt}
+                        </p>
+                      </>
+                    ) : (
+                      t('Unavailable')
+                    )}
+                  </TabsContent>
+                  {detail.snapshot.reply && (
+                    <TabsContent value='code'>
+                      <SourceCode value={detail.snapshot.reply} id={round.id} />
+                    </TabsContent>
+                  )}
+                </Tabs>
+              </>
+            )}
+            {round.kind === 'drawing' && round.failure && (
+              <p className='text-muted-foreground'>
+                {failureLabel(t, round.failure)}
+              </p>
+            )}
+            {detail.snapshot.checks && (
+              <ul className='grid gap-2' aria-label={t('Drawing checks')}>
+                {detail.snapshot.checks.map((check) => (
+                  <li
+                    key={check.rule}
+                    className='flex items-center justify-between gap-2 border-b pb-2'
+                  >
+                    <span>
+                      {check.rule === 'svg_allowlist' &&
+                        t('Allowed SVG elements and attributes')}
+                      {check.rule === 'animated_raster' &&
+                        t('Animated raster preview with visible motion')}
+                      {check.rule === 'static_png_512' &&
+                        t('Static PNG, 512 × 512')}
+                    </span>
+                    <StatusBadge
+                      copyable={false}
+                      variant={check.passed ? 'success' : 'danger'}
+                      label={check.passed ? t('Passed') : t('Failed')}
+                    />
+                  </li>
+                ))}
+              </ul>
+            )}
+            {round.kind === 'fingerprint' && (
+              <FingerprintResult detail={detail} />
+            )}
+          </>
+        )}
+      </div>
+    </article>
   )
 }

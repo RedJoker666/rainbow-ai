@@ -290,7 +290,7 @@ func validateOptionValue(key string, value string) error {
 }
 
 func UpdateOption(key string, value string) error {
-	if strings.EqualFold(key, ModelDetectionDrawingPresetsOption) {
+	if IsDrawingOption(key) {
 		return common.NewMessage("Use the detection dashboard settings to change this option")
 	}
 	if IsRequestPolicyOption(key) {
@@ -314,7 +314,7 @@ func UpdateOption(key string, value string) error {
 	DB.FirstOrCreate(&option, Option{Key: key})
 	// Some databases match option keys using a case- or accent-insensitive
 	// collation. A generic update must not modify the dedicated preset record.
-	if option.Key == ModelDetectionDrawingPresetsOption {
+	if IsDrawingOption(option.Key) {
 		return common.NewMessage("Use the detection dashboard settings to change this option")
 	}
 	option.Value = value

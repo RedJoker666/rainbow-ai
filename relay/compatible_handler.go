@@ -34,7 +34,11 @@ func ModelDetectionTokenBudget(drawing bool) uint {
 // request mutations. It is also checked on the final outbound JSON.
 func ValidModelDetectionRequest(c *gin.Context, request *dto.GeneralOpenAIRequest) bool {
 	limit := max(lo.FromPtr(request.MaxTokens), lo.FromPtr(request.MaxCompletionTokens))
-	return limit > 0 && limit <= ModelDetectionTokenBudget(common.GetContextKeyBool(c, constant.ContextKeyModelDetectionDrawing)) &&
+	budget := ModelDetectionTokenBudget(common.GetContextKeyBool(c, constant.ContextKeyModelDetectionDrawing))
+	if d, ok := common.GetContextKeyType[*relaycommon.ModelDetectionDiagnostics](c, constant.ContextKeyModelDetectionDiagnostics); ok && d != nil && d.TokenBudget > 0 {
+		budget = min(budget, d.TokenBudget)
+	}
+	return limit > 0 && limit <= budget &&
 		lo.FromPtr(request.Stream) == common.GetContextKeyBool(c, constant.ContextKeyModelDetectionStream) &&
 		lo.FromPtrOr(request.N, 1) == 1 && len(request.Tools) == 0 && len(request.Functions) == 0 &&
 		request.WebSearchOptions == nil && len(request.SearchParameters) == 0 &&

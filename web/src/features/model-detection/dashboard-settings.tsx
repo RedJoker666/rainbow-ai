@@ -1,12 +1,10 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { RefreshCw, Settings2 } from 'lucide-react'
+import { RefreshCw } from 'lucide-react'
 import { useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { toast } from 'sonner'
 import { z } from 'zod'
 
-import { ConfirmDialog } from '@/components/confirm-dialog'
-import { Dialog } from '@/components/dialog'
 import { Button } from '@/components/ui/button'
 import { Checkbox } from '@/components/ui/checkbox'
 import { Input } from '@/components/ui/input'
@@ -55,10 +53,8 @@ const targetKey = (target: Target) =>
 
 export function DashboardSettings() {
   const { t } = useTranslation()
-  const [open, setOpen] = useState(false)
   const query = useQuery({
     queryKey: [...historyKey, 'settings'],
-    enabled: open,
     queryFn: async ({ signal }) => {
       const { data } = await api.get(endpoint, {
         signal,
@@ -69,36 +65,24 @@ export function DashboardSettings() {
     },
   })
   return (
-    <Dialog
-      open={open}
-      onOpenChange={setOpen}
-      title={t('Detection dashboard settings')}
-      trigger={
-        <Button variant='outline'>
-          <Settings2 aria-hidden='true' />
-          {t('Detection dashboard settings')}
-        </Button>
-      }
-    >
+    <div className='rounded-xl border p-5'>
       {query.isPending && <p role='status'>{t('Loading')}</p>}
       {query.isError && (
         <p role='alert'>{t('Could not load detection dashboard settings.')}</p>
       )}
-      {open && query.data && (
+      {query.data && (
         <SettingsForm
           settings={query.data.settings}
           targets={query.data.targets}
-          onSaved={() => setOpen(false)}
         />
       )}
-    </Dialog>
+    </div>
   )
 }
 
 export function ReferenceBankUpdate() {
   const { t } = useTranslation()
   const client = useQueryClient()
-  const [open, setOpen] = useState(false)
   const mutation = useMutation({
     mutationFn: async () => {
       const { data } = await api.post(`${endpoint}/reference/refresh`)
@@ -106,7 +90,6 @@ export function ReferenceBankUpdate() {
       return referenceSchema.parse(data.data)
     },
     onSuccess: (data) => {
-      setOpen(false)
       toast.success(
         t('Reference bank updated to {{revision}}', {
           revision: data.revision,
@@ -116,35 +99,31 @@ export function ReferenceBankUpdate() {
     },
   })
   return (
-    <>
-      <Button
-        variant='outline'
-        onClick={() => setOpen(true)}
-        disabled={mutation.isPending}
-      >
-        <RefreshCw aria-hidden='true' />
-        {t('Update reference bank')}
-      </Button>
-      <ConfirmDialog
-        open={open}
-        onOpenChange={setOpen}
-        title={t('Update reference bank')}
-        desc={t(
+    <div className='grid justify-items-start gap-4 rounded-xl border p-5'>
+      <p>
+        {t(
           'Reload the reference bank from the configured directory. It takes effect for subsequent detections.'
         )}
-        confirmText={t('Update reference bank')}
-        handleConfirm={() => mutation.mutate()}
-        isLoading={mutation.isPending}
-      />
-    </>
+      </p>
+      <Button onClick={() => mutation.mutate()} disabled={mutation.isPending}>
+        <RefreshCw
+          aria-hidden='true'
+          className={mutation.isPending ? 'animate-spin' : undefined}
+        />
+        {t('Update reference bank')}
+      </Button>
+      {mutation.data && (
+        <p role='status'>
+          {t('Reference bank updated to {{revision}}', {
+            revision: mutation.data.revision,
+          })}
+        </p>
+      )}
+    </div>
   )
 }
 
-function SettingsForm(props: {
-  settings: Settings
-  targets: Target[]
-  onSaved: () => void
-}) {
+function SettingsForm(props: { settings: Settings; targets: Target[] }) {
   const { t } = useTranslation()
   const client = useQueryClient()
   const verification = useSecureVerification()
@@ -185,7 +164,7 @@ function SettingsForm(props: {
         (previous) => previous && { ...previous, settings: saved }
       )
       void client.invalidateQueries({ queryKey: historyKey })
-      props.onSaved()
+      toast.success(t('Saved'))
     },
   })
   const save = async () => {

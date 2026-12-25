@@ -559,6 +559,10 @@ func doRequest(c *gin.Context, req *http.Request, info *common.RelayInfo) (*http
 	// transparent stream retries.
 	relayClient := *client
 	relayClient.CheckRedirect = keepUpstreamRedirectResponse
+	if common2.GetContextKeyBool(c, appconstant.ContextKeyModelDetectionDrawing) {
+		// The drawing request context covers headers and streaming through completion.
+		relayClient.Timeout = 0
+	}
 	detection := common2.GetContextKeyBool(c, appconstant.ContextKeyModelDetectionSample)
 	if !detection && common2.DebugEnabled && req != nil && req.URL != nil {
 		policy := service.NormalizeHTTPTransportPolicy(info.ChannelSetting)

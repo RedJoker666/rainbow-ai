@@ -11,6 +11,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/glebarez/sqlite"
@@ -59,14 +60,136 @@ func useFeaturedArtworkDB(t *testing.T, dialect string) {
 	t.Cleanup(func() {
 		DB = previousDB
 		common.SetMainDatabaseType(previousType)
-		assert.NoError(t, db.Migrator().DropTable(&FeaturedGallery{}, &FeaturedArtwork{}, &ModelDetectionArtwork{}, &ModelDetectionRound{}))
+		assert.NoError(t, db.Migrator().DropTable(&DrawingJob{}, &DrawingChunk{}, &User{}, &FeaturedGallery{}, &FeaturedArtwork{}, &ModelDetectionArtwork{}, &ModelDetectionRound{}))
 	})
-	require.NoError(t, db.AutoMigrate(&ModelDetectionRound{}, &ModelDetectionArtwork{}))
+	require.NoError(t, db.AutoMigrate(&User{}, &ModelDetectionRound{}, &DrawingJob{}, &DrawingChunk{}, &ModelDetectionArtwork{}))
 	require.NoError(t, MigrateFeaturedArtworks(db))
 }
 
 func TestFeaturedArtworkTransactions(t *testing.T) {
 	for _, dialect := range []string{"sqlite", "mysql", "postgres"} {
+		t.Run(dialect+"/analysis", func(t *testing.T) {
+			useFeaturedArtworkDB(t, dialect)
+			now := time.Unix(1800000000, 0)
+			target := ModelDetectionTarget{TargetGroup: "group", TargetModel: "model"}
+			var records []ModelDetectionRound
+			for i := range 72 {
+				row := ModelDetectionRound{ID: common.GetUUID(), Kind: DetectionFingerprint, TargetModel: target.TargetModel, TargetGroup: target.TargetGroup, Execution: DetectionCompleted, Result: "scored", HasReport: true, CreatedAt: now.Unix() - 86400, EndedAt: now.Unix() - 86399, Snapshot: `{"report":{"status":"scored","used":3,"candidates":[{"model":"A","score":1}]}}`}
+				switch i {
+				case 0:
+					row.CreatedAt--
+				case 1:
+					row.CreatedAt = now.Unix() - 7*86400
+				case 2:
+					row.CreatedAt = now.Unix() - 30*86400
+				case 3:
+					row.CreatedAt = now.Unix() - 30*86400 - 1
+				case 4:
+					row.TargetGroup = "other"
+				case 5:
+					row.Snapshot = `{"report":{"status":"partial","used":2}}`
+				case 6:
+					row.EndedAt = 0
+					row.Snapshot = `{"report":{"status":"scored","used":3,"candidates":[{"model":"A","score":1},{"model":"B","score":1}]}}`
+				}
+				records = append(records, row)
+			}
+			require.NoError(t, DB.Create(&records).Error)
+			for window, total := range map[string]int{"24h": 67, "7d": 69, "30d": 70} {
+				a, err := AnalyzeDetections(t.Context(), target, window, now)
+				require.NoError(t, err)
+				assert.Equal(t, total, a.Fingerprint.Total)
+				assert.Equal(t, total-1, a.Fingerprint.Timed)
+				assert.Equal(t, total-2, a.Included)
+				assert.Equal(t, total-2, a.Leaders["A"])
+				assert.Equal(t, map[string]int{"partial": 1, "tie": 1}, a.Exclusions)
+			}
+		})
+		t.Run(dialect+"/jobs", func(t *testing.T) {
+			useFeaturedArtworkDB(t, dialect)
+			ctx := t.Context()
+			now := time.Now().Unix()
+			user := User{Username: "drawing-owner", AffCode: "drw"}
+			require.NoError(t, DB.Create(&user).Error)
+			plan, err := common.Marshal(DrawingPlan{DrawingSettings: DefaultDrawingSettings()})
+			require.NoError(t, err)
+			job := DrawingJob{ID: common.GetUUID(), OwnerID: user.Id, Stage: "queued", Submission: "same", Settings: LongText(plan), CreatedAt: now}
+			var results [2]DrawingJob
+			var errs [2]error
+			var wg sync.WaitGroup
+			for i := range 2 {
+				wg.Go(func() {
+					input := job
+					input.ID = common.GetUUID()
+					results[i], errs[i] = SubmitDrawing(ctx, input, true)
+				})
+			}
+			wg.Wait()
+			require.NoError(t, errs[0])
+			require.NoError(t, errs[1])
+			require.Equal(t, results[0].ID, results[1].ID)
+			job = results[0]
+			round := ModelDetectionRound{ID: job.ID, OwnerID: user.Id, Kind: DetectionDrawing, Execution: DetectionRunning, CreatedAt: now, Deadline: now + 1800}
+			for i := range 2 {
+				wg.Go(func() { r := round; errs[i] = ClaimDrawing(ctx, &results[i], &r, 1) })
+			}
+			wg.Wait()
+			require.NotEqual(t, errs[0] == nil, errs[1] == nil)
+			job, err = DrawingJobForUser(ctx, user.Id, round.ID)
+			require.NoError(t, err)
+			_, err = StopDrawingJob(ctx, user.Id+1, job.ID)
+			require.ErrorIs(t, err, gorm.ErrRecordNotFound)
+			old := job
+			require.NoError(t, RecoverDrawingJobs(ctx, now+100))
+			require.NoError(t, ClaimDrawing(ctx, &job, &round, 1))
+			assert.ErrorIs(t, AdvanceDrawing(ctx, old, "waiting"), ErrDrawingLease)
+			require.NoError(t, AdvanceDrawing(ctx, job, "waiting"))
+			assert.ErrorIs(t, AdvanceDrawing(ctx, job, "waiting"), ErrDrawingLease)
+			draft := strings.Repeat("a", drawingBlockSize-1) + "星\n星"
+			stale := job
+			require.NoError(t, AppendDrawing(ctx, &job, draft))
+			assert.ErrorIs(t, AppendDrawing(ctx, &stale, "repeat"), ErrDrawingLease)
+			suffix, err := DrawingBytes(ctx, job.ID, drawingBlockSize-1, job.Bytes)
+			require.NoError(t, err)
+			assert.Equal(t, "星\n星", suffix)
+			_, err = DrawingBytes(ctx, job.ID, drawingBlockSize, job.Bytes)
+			require.Error(t, err)
+			require.NoError(t, RecoverDrawingJobs(ctx, now+100))
+			assert.ErrorIs(t, AppendDrawing(ctx, &job, "late"), ErrDrawingLease)
+			recovered, err := DrawingJobForUser(ctx, user.Id, job.ID)
+			require.NoError(t, err)
+			assert.Equal(t, DetectionInterrupted, recovered.Stage)
+			assert.Equal(t, job.Bytes, recovered.Bytes)
+			job.ID = common.GetUUID()
+			job.Submission = "cancel"
+			job.Worker = ""
+			job.Stage = "queued"
+			job.Bytes = 0
+			job, err = SubmitDrawing(ctx, job, true)
+			require.NoError(t, err)
+			for range 2 {
+				stopped, err := StopDrawingJob(ctx, user.Id, job.ID)
+				require.NoError(t, err)
+				assert.Equal(t, DetectionCancelled, stopped.Stage)
+			}
+			job.ID = common.GetUUID()
+			job.Submission = "drafts-off"
+			round.ID = job.ID
+			job, err = SubmitDrawing(ctx, job, true)
+			require.NoError(t, err)
+			require.NoError(t, ClaimDrawing(ctx, &job, &round, 1))
+			require.NoError(t, AdvanceDrawing(ctx, job, "waiting"))
+			require.NoError(t, AppendDrawing(ctx, &job, "private"))
+			_, err = StopDrawingJob(ctx, user.Id, job.ID)
+			require.NoError(t, err)
+			round.Execution = DetectionCompleted
+			round.EndedAt = now
+			assert.ErrorIs(t, CommitDrawing(ctx, &job, round, "<html>late</html>", false), ErrDrawingLease)
+			round.Execution = DetectionCancelled
+			require.NoError(t, CommitDrawing(ctx, &job, round, "", false))
+			_, err = DrawingBytes(ctx, job.ID, 0, 7)
+			require.Error(t, err)
+		})
 		t.Run(dialect+"/publication", func(t *testing.T) {
 			useFeaturedArtworkDB(t, dialect)
 			ctx := t.Context()
@@ -198,12 +321,12 @@ func TestFeaturedArtworkTransactions(t *testing.T) {
 			useFeaturedArtworkDB(t, dialect)
 			ctx := t.Context()
 			const owner, other = 17, 29
-			markup := LongText("<html>" + strings.Repeat("星", 24000) + "</html>")
+			markup := LongText("<html>" + strings.Repeat("星", (8<<20-13)/3) + "</html>")
 			var ids []string
 			for i, source := range []struct{ id, origin string }{
 				{"old", ""}, {"poll", DetectionDrawingSitePoll}, {"manual", DetectionDrawingManual},
 			} {
-				round := ModelDetectionRound{ID: source.id, OwnerID: owner, Kind: DetectionDrawing, TargetGroup: FeaturedArtworkGroup,
+				round := ModelDetectionRound{ID: source.id, OwnerID: owner, Kind: DetectionDrawing, TargetGroup: "another",
 					TargetModel: "model-a", CreatedAt: 1, Execution: DetectionCompleted, HasArtwork: true, Snapshot: `{"prompt":"private"}`}
 				require.NoError(t, CreateModelDetectionRound(ctx, &round))
 				id, err := PublishFeaturedArtwork(ctx, int64(i), round.ID, func(r ModelDetectionRound, _ []byte) (FeaturedArtwork, error) {
@@ -244,11 +367,11 @@ func TestFeaturedArtworkTransactions(t *testing.T) {
 			require.NoError(t, err)
 			assert.EqualValues(t, 3, removed)
 			for _, id := range []string{a, c} {
-				assert.ErrorIs(t, UpdateFeaturedArtwork(ctx, 8, id, other, new("Rejected"), new(true)), ErrFeaturedForbidden)
+				assert.ErrorIs(t, UpdateFeaturedArtwork(ctx, 8, id, 0, new("Rejected"), new(true)), ErrFeaturedForbidden)
 			}
 			require.NoError(t, UpdateFeaturedArtwork(ctx, 8, b, other, nil, new(true)))
-			require.NoError(t, UpdateFeaturedArtwork(ctx, 9, a, owner, nil, new(true)))
-			require.NoError(t, UpdateFeaturedArtwork(ctx, 10, c, owner, nil, new(true)))
+			require.NoError(t, UpdateFeaturedArtwork(ctx, 9, a, other, nil, new(true)))
+			require.NoError(t, UpdateFeaturedArtwork(ctx, 10, c, other, nil, new(true)))
 			assertFeaturedLayout(t, 11, b, b, a, c)
 			all, _, _, err := ListFeaturedArtworks(ctx, true)
 			require.NoError(t, err)

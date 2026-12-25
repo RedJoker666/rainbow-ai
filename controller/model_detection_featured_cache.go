@@ -25,7 +25,7 @@ const (
 	featuredListCacheMaxBytes  = 16 << 20
 	featuredContentCacheMax    = 4 << 20
 	featuredListCacheMaxItems  = 16_384
-	featuredListCacheNamespace = "featured:v1"
+	featuredListCacheNamespace = "featured:v2"
 )
 
 var featuredCacheTimeout = 50 * time.Millisecond
@@ -205,7 +205,7 @@ func validFeaturedContentCache(
 	switch format {
 	case "html":
 		return payload.Content != "" &&
-			len(payload.Content) <= detectionTextLimit &&
+			len(payload.Content) <= featuredContentCacheMax &&
 			utf8.ValidString(payload.Content) &&
 			!bytes.ContainsRune([]byte(payload.Content), 0)
 	case "png", "gif":

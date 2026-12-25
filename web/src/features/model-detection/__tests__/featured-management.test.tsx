@@ -16,6 +16,7 @@ import { ROLE } from '@/lib/roles'
 import { useAuthStore } from '@/stores/auth-store'
 
 import { DetectionHistory } from '../detection-history'
+import FeaturedManagement from '../featured-management'
 
 const endpoint = '/api/option/model-detection/featured'
 const history = '/api/user/model-detection/history'
@@ -155,7 +156,9 @@ it.each([{ admin: false }, { kind: 'fingerprint' as const }])(
   'hides all management controls and requests for %o',
   async (options) => {
     const { get, post } = renderHistory(options)
-    expect(await screen.findByText(round.model)).toBeVisible()
+    expect(
+      await screen.findByRole('button', { name: /draw-model/ })
+    ).toBeVisible()
     expect(
       screen.queryByRole('button', { name: manage })
     ).not.toBeInTheDocument()
@@ -483,6 +486,29 @@ it('unlocks item actions without requiring a save after reverting the draft to t
   ).not.toBeInTheDocument()
   expect(screen.getByRole('button', { name: 'Republish' })).toBeEnabled()
   expect(put).not.toHaveBeenCalled()
+})
+
+it('edits featured names and confirms visibility in the management page', async () => {
+  signIn('admin')
+  const user = userEvent.setup()
+  vi.spyOn(api, 'get').mockResolvedValue({
+    data: { success: true, data: gallery },
+  })
+  render(
+    <QueryClientProvider client={new QueryClient()}>
+      <FeaturedManagement />
+    </QueryClientProvider>
+  )
+  const hiddenItems = await screen.findByRole('list', { name: 'Unpublished' })
+  await user.click(within(hiddenItems).getByRole('button', { name: 'Rename' }))
+  expect(screen.queryByRole('dialog')).toBeNull()
+  expect(screen.getByRole('textbox', { name: 'Display name' })).toHaveValue(
+    'Bay'
+  )
+  await user.click(screen.getByRole('button', { name: 'Cancel' }))
+  await user.click(screen.getByRole('button', { name: 'Remove Beacon' }))
+  expect(screen.queryByRole('alertdialog')).toBeNull()
+  expect(screen.getByRole('button', { name: 'Unpublish' })).toBeVisible()
 })
 
 it('renames a retained copy without reloading its expired history or changing its publication state', async () => {

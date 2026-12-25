@@ -60,9 +60,19 @@ func (modelDetectionPollHandler) Run(ctx context.Context, task *model.SystemTask
 			return user.ToBaseUser()
 		}
 		runTarget := func(kind string) bool {
+			var execution model.DrawingSettings
 			roundTimeout := detectionRoundTimeout
 			if kind == model.DetectionDrawing {
-				roundTimeout = drawingRoundTimeout
+				var err error
+				execution, err = model.ReadDrawingSettings(ctx)
+				if err != nil {
+					return false
+				}
+				if !reserveDrawing(execution.InstanceLimit) {
+					return false
+				}
+				defer releaseDrawing()
+				roundTimeout = time.Duration(execution.Seconds) * time.Second
 			}
 			step, cancel := context.WithTimeout(ctx, roundTimeout)
 			defer cancel()
@@ -85,7 +95,7 @@ func (modelDetectionPollHandler) Run(ctx context.Context, task *model.SystemTask
 				if user == nil || !target.stillAvailable(step) {
 					return false
 				}
-				_, ok, failure := executeDrawing(step, ctx, user, target, preset, authorize)
+				_, ok, failure := executeDrawing(step, user, target, preset, authorize, execution)
 				quotaExhausted = failure == detectionNoQuota
 				return ok
 			}

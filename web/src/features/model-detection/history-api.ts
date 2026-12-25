@@ -23,6 +23,10 @@ export const executionSchema = z.enum([
 ])
 export const kindSchema = z.enum(['fingerprint', 'drawing'])
 const roundSchema = z.object({
+  author: z.string().optional(),
+  mine: z.boolean().optional(),
+  system: z.boolean().optional(),
+  featured_id: z.string().optional(),
   id: z.string().regex(/^[0-9a-f]{32}$/),
   kind: kindSchema,
   group: z.string(),
@@ -68,8 +72,14 @@ const overviewSchema = z.object({
   stats: overviewStatsSchema,
 })
 const detailSchema = z.object({
+  older: z.string().optional(),
+  newer: z.string().optional(),
   round: roundSchema,
   snapshot: z.object({
+    input_version: z.string().optional(),
+    template_version: z.string().optional(),
+    technology: z.string().optional(),
+    content_bytes: z.number().optional(),
     report: reportSchema.optional(),
     elapsed_ms: z.number().optional(),
     prompt: z.string().optional(),
@@ -100,7 +110,9 @@ export type DetectionKind = z.infer<typeof kindSchema>
 export type DetectionExecution = z.infer<typeof executionSchema>
 export type DetectionRound = z.infer<typeof roundSchema>
 export type DetectionOverview = z.infer<typeof overviewSchema>
+export type DetectionDetail = z.infer<typeof detailSchema>
 export type DetectionFilters = {
+  search?: string
   group?: string
 }
 
@@ -108,11 +120,13 @@ async function read<T>(
   path: string,
   schema: z.ZodType<T>,
   signal: AbortSignal,
-  params?: object
+  params?: object,
+  metadata = false
 ): Promise<T> {
   const { data } = await api.get(`${endpoint}${path}`, {
     signal,
     params,
+    ...(metadata && { headers: { 'X-Drawing-Metadata': '1' } }),
     disableDuplicate: true,
   })
   requireServerSuccess(data)
@@ -147,18 +161,33 @@ export function getDetectionHistory(
   scope: 'all' | 'mine',
   preset: string,
   cursor: string,
-  signal: AbortSignal
+  signal: AbortSignal,
+  filters: HistoryFilters = {}
 ) {
   return read(
     '/history',
     z.object({ items: z.array(roundSchema), next: z.string() }),
     signal,
-    { kind, scope, ...(preset && { preset }), cursor }
+    { ...filters, kind, scope, ...(preset && { preset }), cursor }
   )
 }
 
-export function getDetectionDetail(id: string, signal: AbortSignal) {
-  return read(`/history/${id}`, detailSchema, signal)
+export type HistoryFilters = {
+  group?: string
+  model?: string
+  status?: string
+  featured?: boolean
+  scope?: string
+  preset?: string
+  kind?: DetectionKind
+}
+export function getDetectionDetail(
+  id: string,
+  signal: AbortSignal,
+  filters?: HistoryFilters,
+  metadata = false
+) {
+  return read(`/history/${id}`, detailSchema, signal, filters, metadata)
 }
 
 export async function getDetectionArtwork(
@@ -179,6 +208,12 @@ export async function getDetectionArtwork(
 }
 
 const drawingPresetSchema = z.object({
+  input_version: z.string().optional(),
+  category: z.string().optional(),
+  difficulty: z.string().optional(),
+  technology: z.string().optional(),
+  cover: z.string().optional(),
+  works: z.number().optional(),
   id: z.string(),
   version: z.string(),
   title: z.string().optional(),
@@ -188,8 +223,10 @@ const drawingPresetSchema = z.object({
   custom_review: z.boolean().optional(),
 })
 const managedPresetsSchema = z.object({
+  revision: z.string().optional(),
   presets: z.array(
     drawingPresetSchema.extend({
+      requirements: z.array(z.string()).optional(),
       title: z.string(),
       prompt: z.string(),
       enabled: z.boolean(),
@@ -204,7 +241,14 @@ export type ManagedDrawingPreset = z.infer<
 
 type DrawingPresetInput = Pick<
   ManagedDrawingPreset,
-  'title' | 'prompt' | 'checks' | 'enabled'
+  | 'title'
+  | 'prompt'
+  | 'checks'
+  | 'enabled'
+  | 'category'
+  | 'difficulty'
+  | 'technology'
+  | 'cover'
 > & { id?: string }
 
 export function getDrawingPresets(signal: AbortSignal) {
@@ -227,29 +271,54 @@ export async function getManagedDrawingPresets(signal: AbortSignal) {
   return managedPresetsSchema.parse(data.data)
 }
 
-export async function saveDrawingPresets(presets: DrawingPresetInput[]) {
-  const { data } = await api.put(managedPresetsEndpoint, {
-    presets: presets.map(({ id, title, prompt, checks, enabled }) => ({
-      ...(id && { id }),
-      title,
-      prompt,
-      checks,
-      enabled,
-    })),
-  })
+export async function saveDrawingPresets(
+  presets: DrawingPresetInput[],
+  revision?: string
+) {
+  const body = {
+    presets: presets.map(
+      ({
+        id,
+        title,
+        prompt,
+        checks,
+        enabled,
+        category,
+        difficulty,
+        technology,
+        cover,
+      }) => ({
+        ...(id && { id }),
+        title,
+        prompt,
+        checks,
+        enabled,
+        ...(category && { category }),
+        ...(difficulty && { difficulty }),
+        ...(technology && { technology }),
+        ...(cover && { cover }),
+      })
+    ),
+  }
+  const { data } = revision
+    ? await api.put(managedPresetsEndpoint, body, {
+        headers: { 'If-Match': revision },
+      })
+    : await api.put(managedPresetsEndpoint, body)
   requireServerSuccess(data)
   return managedPresetsSchema.parse(data.data)
 }
 
 export async function runDrawing(
   target: { token_id: number; model: string; preset: string },
-  signal: AbortSignal
+  signal: AbortSignal,
+  submission: string,
+  version?: string
 ) {
-  // The round is queued server-side and returns its id immediately; the caller
-  // polls the history detail until the round reaches a terminal state.
   const { data } = await api.post(`${endpoint}/drawing/run`, target, {
     signal,
     timeout: 30_000,
+    headers: { 'Idempotency-Key': submission, 'X-Drawing-Version': version },
   })
   requireServerSuccess(data)
   return z.object({ id: roundSchema.shape.id }).parse(data.data)

@@ -43,7 +43,11 @@ func (systemTaskCleanupHandler) Run(ctx context.Context, task *model.SystemTask,
 	days := max(operation_setting.GetSystemTaskSetting().RetentionDays, 1)
 	now := common.GetTimestamp()
 	deleted, err := model.DeleteFinishedSystemTasks(ctx, now-int64(days)*24*60*60)
-	expired, artworkErr := model.DeleteExpiredDetectionArtworks(ctx, now-int64(model.ModelDetectionArtworkRetentionDays)*24*60*60)
+	execution, artworkErr := model.ReadDrawingSettings(ctx)
+	var expired int64
+	if artworkErr == nil {
+		expired, artworkErr = model.DeleteExpiredDetectionArtworks(ctx, now-int64(execution.RetentionDays)*24*60*60)
+	}
 	err = errors.Join(err, artworkErr)
 	status := model.SystemTaskStatusSucceeded
 	if err != nil {

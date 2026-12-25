@@ -27,7 +27,7 @@ function renderSettings() {
   const client = new QueryClient({
     defaultOptions: { queries: { retry: false } },
   })
-  render(
+  return render(
     <QueryClientProvider client={client}>
       <DrawingPresetSettings />
     </QueryClientProvider>
@@ -56,14 +56,13 @@ it('saves only editable preset fields when an administrator adds a drawing promp
     },
   })
   renderSettings()
-  await user.click(screen.getByRole('button', { name: 'Drawing prompt bank' }))
-  const dialog = await screen.findByRole('dialog', {
+  const editor = await screen.findByRole('region', {
     name: 'Drawing prompt bank',
   })
   await user.click(
-    await within(dialog).findByRole('button', { name: 'Add drawing prompt' })
+    await within(editor).findByRole('button', { name: 'Add drawing prompt' })
   )
-  const draft = within(dialog).getByRole('group', { name: 'Drawing prompt 2' })
+  const draft = within(editor).getByRole('group', { name: 'Drawing prompt 2' })
   fireEvent.change(
     within(draft).getByRole('textbox', { name: 'Prompt title' }),
     {
@@ -79,7 +78,7 @@ it('saves only editable preset fields when an administrator adds a drawing promp
       target: { value: editable.checks.join('\n') },
     }
   )
-  await user.click(within(dialog).getByRole('button', { name: 'Save changes' }))
+  await user.click(within(editor).getByRole('button', { name: 'Save changes' }))
   expect(put).toHaveBeenCalledWith(endpoint, {
     presets: [
       {
@@ -92,10 +91,10 @@ it('saves only editable preset fields when an administrator adds a drawing promp
       editable,
     ],
   })
-  await waitFor(() => expect(dialog).not.toBeInTheDocument())
+  expect(await within(editor).findByDisplayValue(editable.title)).toBeVisible()
 })
 
-it('keeps the edited prompt and open dialog when saving fails', async () => {
+it('keeps the edited prompt and open editor when saving fails', async () => {
   const user = userEvent.setup()
   vi.spyOn(api, 'get').mockResolvedValue({
     data: { success: true, data: { presets: [existingPreset] } },
@@ -104,21 +103,20 @@ it('keeps the edited prompt and open dialog when saving fails', async () => {
     data: { success: false, message: 'Invalid parameters' },
   })
   renderSettings()
-  await user.click(screen.getByRole('button', { name: 'Drawing prompt bank' }))
-  const dialog = await screen.findByRole('dialog', {
+  const editor = await screen.findByRole('region', {
     name: 'Drawing prompt bank',
   })
-  const prompt = await within(dialog).findByRole('textbox', { name: 'Prompt' })
+  const prompt = await within(editor).findByRole('textbox', { name: 'Prompt' })
   fireEvent.change(prompt, {
     target: { value: 'Draw two flamingos at sunset' },
   })
-  await user.click(within(dialog).getByRole('button', { name: 'Save changes' }))
-  expect(await within(dialog).findByRole('alert')).toHaveTextContent(
+  await user.click(within(editor).getByRole('button', { name: 'Save changes' }))
+  expect(await within(editor).findByRole('alert')).toHaveTextContent(
     'Invalid parameters'
   )
   expect(prompt).toHaveValue('Draw two flamingos at sunset')
   expect(
-    within(dialog).getByRole('button', { name: 'Save changes' })
+    within(editor).getByRole('button', { name: 'Save changes' })
   ).toBeEnabled()
 })
 
@@ -130,17 +128,16 @@ it('offers a retry instead of an editable empty bank after the initial load fail
       data: { success: true, data: { presets: [existingPreset] } },
     })
   renderSettings()
-  await user.click(screen.getByRole('button', { name: 'Drawing prompt bank' }))
-  const dialog = await screen.findByRole('dialog', {
+  const editor = await screen.findByRole('region', {
     name: 'Drawing prompt bank',
   })
-  const error = await within(dialog).findByRole('alert')
+  const error = await within(editor).findByRole('alert')
   expect(
-    within(dialog).queryByRole('button', { name: 'Save changes' })
+    within(editor).queryByRole('button', { name: 'Save changes' })
   ).not.toBeInTheDocument()
   await user.click(within(error).getByRole('button', { name: 'Retry' }))
   expect(
-    await within(dialog).findByRole('textbox', { name: 'Prompt title' })
+    await within(editor).findByRole('textbox', { name: 'Prompt title' })
   ).toHaveValue(existingPreset.title)
 })
 
@@ -151,16 +148,15 @@ it('flags an empty title instead of sending an invalid draft', async () => {
   })
   const put = vi.spyOn(api, 'put')
   renderSettings()
-  await user.click(screen.getByRole('button', { name: 'Drawing prompt bank' }))
-  const dialog = await screen.findByRole('dialog', {
+  const editor = await screen.findByRole('region', {
     name: 'Drawing prompt bank',
   })
-  const title = await within(dialog).findByRole('textbox', {
+  const title = await within(editor).findByRole('textbox', {
     name: 'Prompt title',
   })
   await user.clear(title)
-  await user.click(within(dialog).getByRole('button', { name: 'Save changes' }))
-  expect(await within(dialog).findByText('Required')).toBeVisible()
+  await user.click(within(editor).getByRole('button', { name: 'Save changes' }))
+  expect(await within(editor).findByText('Required')).toBeVisible()
   expect(title).toHaveAttribute('aria-invalid', 'true')
   expect(title).toHaveFocus()
   expect(put).not.toHaveBeenCalled()
@@ -179,14 +175,13 @@ it('toggling a preset preserves its existing visual check entries', async () => 
     data: { success: true, data: { presets: [{ ...preset, enabled: false }] } },
   })
   renderSettings()
-  await user.click(screen.getByRole('button', { name: 'Drawing prompt bank' }))
-  const dialog = await screen.findByRole('dialog', {
+  const editor = await screen.findByRole('region', {
     name: 'Drawing prompt bank',
   })
-  const enabled = await within(dialog).findByRole('switch', { name: 'Enabled' })
+  const enabled = await within(editor).findByRole('switch', { name: 'Enabled' })
   await user.click(enabled)
   expect(enabled).not.toBeChecked()
-  await user.click(within(dialog).getByRole('button', { name: 'Save changes' }))
+  await user.click(within(editor).getByRole('button', { name: 'Save changes' }))
   expect(put).toHaveBeenCalledWith(endpoint, {
     presets: [
       {
@@ -201,7 +196,6 @@ it('toggling a preset preserves its existing visual check entries', async () => 
 })
 
 it('waits for the latest bank before allowing edits after reopening', async () => {
-  const user = userEvent.setup()
   const newTitle = 'Flamingos by the lake'
   let finishRead: () => void = () => {}
   const pending = new Promise<void>((resolve) => {
@@ -221,19 +215,16 @@ it('waits for the latest bank before allowing edits after reopening', async () =
         },
       }
     })
-  renderSettings()
-  const trigger = screen.getByRole('button', { name: 'Drawing prompt bank' })
-  await user.click(trigger)
-  const first = await screen.findByRole('dialog', {
+  const view = renderSettings()
+  const first = await screen.findByRole('region', {
     name: 'Drawing prompt bank',
   })
   expect(
     await within(first).findByRole('textbox', { name: 'Prompt title' })
   ).toHaveValue(existingPreset.title)
-  await user.keyboard('{Escape}')
-  await waitFor(() => expect(first).not.toBeInTheDocument())
-  await user.click(trigger)
-  const second = await screen.findByRole('dialog', {
+  view.unmount()
+  renderSettings()
+  const second = await screen.findByRole('region', {
     name: 'Drawing prompt bank',
   })
   try {
@@ -247,4 +238,40 @@ it('waits for the latest bank before allowing edits after reopening', async () =
   expect(
     await within(second).findByRole('textbox', { name: 'Prompt title' })
   ).toHaveValue(newTitle)
+})
+
+it('previews the edited technology and submits the original bank revision', async () => {
+  const user = userEvent.setup()
+  const data = {
+    success: true,
+    data: {
+      revision: 'old',
+      presets: [{ ...existingPreset, requirements: ['Two flamingos'] }],
+    },
+  }
+  vi.spyOn(api, 'get').mockResolvedValue({ data })
+  vi.spyOn(api, 'post').mockResolvedValue({
+    data: { success: true, data: { prompt: 'Actual request' } },
+  })
+  const put = vi
+    .spyOn(api, 'put')
+    .mockRejectedValue({ response: { status: 409 } })
+  renderSettings()
+  expect(await screen.findByLabelText('Visual checks')).toHaveValue(
+    'Two flamingos'
+  )
+  fireEvent.change(await screen.findByLabelText('Category'), {
+    target: { value: 'Physics' },
+  })
+  await user.click(screen.getByRole('button', { name: 'Preview' }))
+  expect(await screen.findByText('Actual request')).toBeVisible()
+  await user.click(screen.getByRole('button', { name: 'Save changes' }))
+  await waitFor(() =>
+    expect(put).toHaveBeenCalledWith(
+      endpoint,
+      { presets: [expect.objectContaining({ category: 'Physics' })] },
+      { headers: { 'If-Match': 'old' } }
+    )
+  )
+  expect(await screen.findByRole('alert')).toBeVisible()
 })

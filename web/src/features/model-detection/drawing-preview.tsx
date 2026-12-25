@@ -1,5 +1,6 @@
 import {
   useLayoutEffect,
+  useEffect,
   useMemo,
   useRef,
   useState,
@@ -17,6 +18,8 @@ type DrawingPreviewProps = {
   width?: number
   frameRef?: Ref<HTMLIFrameElement>
   bootstrap?: string
+  technology?: string
+  restricted?: boolean
   onReady?: () => void
   onError?: () => void
 }
@@ -26,11 +29,15 @@ type DrawingPreviewProps = {
 function sandboxedDrawing(
   markup: string,
   silent: boolean,
-  bootstrap = ''
+  bootstrap = '',
+  restricted = false,
+  localModules = false
 ): string {
   const policy = [
     "default-src 'none'",
-    "script-src 'unsafe-inline' https://cdn.jsdelivr.net https://unpkg.com https://cdnjs.cloudflare.com",
+    restricted
+      ? `script-src 'unsafe-inline'${localModules ? ' data:' : ''}`
+      : "script-src 'unsafe-inline' https://cdn.jsdelivr.net https://unpkg.com https://cdnjs.cloudflare.com",
     "style-src 'unsafe-inline' data:",
     'img-src data: blob:',
     'font-src data:',
@@ -85,6 +92,11 @@ function drawingViewport(markup: string, featured: boolean): Size {
   return scene ?? { width: 960, height: 540 }
 }
 
+const classicThree =
+  /<script\b[^>]*\bsrc=["']https:\/\/(?:cdn\.jsdelivr\.net\/npm|unpkg\.com)\/three@[^/"']+\/build\/three(?:\.min)?\.js["'][^>]*>\s*<\/script>/i
+const moduleMap =
+  /<script\b[^>]*type=["']importmap["'][^>]*>[\s\S]*?<\/script>/i
+
 export function DrawingPreview(props: DrawingPreviewProps) {
   const { t } = useTranslation()
   const card = props.mode === 'card'
@@ -94,17 +106,88 @@ export function DrawingPreview(props: DrawingPreviewProps) {
     () => drawingViewport(props.markup, featured),
     [props.markup, featured]
   )
+  const importsThree = /\bfrom\s*['"]three['"]/.test(props.markup)
+  const modules =
+    importsThree &&
+    !/\bfrom\s*['"]three\/(?!addons\/(?:controls\/OrbitControls|geometries\/RoundedBoxGeometry)\.js['"])/.test(
+      props.markup
+    )
+  const needsThree =
+    modules ||
+    classicThree.test(props.markup) ||
+    (!importsThree &&
+      (props.technology === 'three' ||
+        (/\bTHREE\./.test(props.markup) &&
+          !/<script[^>]*\bsrc=/i.test(props.markup))))
+  const [library, setLibrary] = useState<{ modules: boolean; script: string }>()
+  const runtime =
+    needsThree && library?.modules === modules ? library.script : ''
+  const [issue, setIssue] = useState<'dependency' | 'runtime' | 'webgl'>()
+  const frame = useRef<HTMLIFrameElement | null>(null)
+  useEffect(() => {
+    if (!needsThree) return
+    let active = true
+    void import('./drawing-three-runtime')
+      .then(({ threeRuntime }) => {
+        const script = threeRuntime(modules)
+        if (active) setLibrary({ modules, script })
+      })
+      .catch(() => {
+        if (active) setIssue('dependency')
+      })
+    return () => {
+      active = false
+    }
+  }, [needsThree, modules])
+  useEffect(() => {
+    const receive = (event: MessageEvent) => {
+      if (
+        !frame.current ||
+        event.source !== frame.current.contentWindow ||
+        event.origin !== 'null'
+      ) {
+        return
+      }
+      if (event.data === 'drawing-runtime') {
+        setIssue((prev) => prev ?? 'runtime')
+      }
+      if (event.data === 'drawing-webgl') setIssue('webgl')
+    }
+    window.addEventListener('message', receive)
+    return () => window.removeEventListener('message', receive)
+  }, [])
   const source = useMemo(() => {
-    const html = sandboxedDrawing(props.markup, card, props.bootstrap)
-    // Unlike srcdoc, a data document doesn't inherit the dashboard's full
-    // location (including its query parameters) as document.baseURI.
-    if (featured) {
+    const diagnostics = `<script>addEventListener('error',()=>parent.postMessage('drawing-runtime','*'),true);addEventListener('unhandledrejection',()=>parent.postMessage('drawing-runtime','*'));${needsThree ? "if(!document.createElement('canvas').getContext('webgl2')&&!document.createElement('canvas').getContext('webgl'))parent.postMessage('drawing-webgl','*');" : ''}</script>`
+    const markup = runtime
+      ? props.markup.replace(modules ? moduleMap : classicThree, '')
+      : props.markup
+    const html = sandboxedDrawing(
+      markup,
+      card,
+      (props.mode === 'history' || props.mode === 'interactive'
+        ? diagnostics
+        : '') +
+        runtime +
+        (props.bootstrap ?? ''),
+      props.restricted || needsThree,
+      modules
+    )
+    if (featured && html.length < 500000) {
       return { src: `data:text/html;charset=utf-8,${encodeURIComponent(html)}` }
     }
     return { srcDoc: html }
-  }, [card, featured, props.markup, props.bootstrap])
+  }, [
+    card,
+    featured,
+    props.markup,
+    props.mode,
+    props.bootstrap,
+    props.restricted,
+    runtime,
+    modules,
+    needsThree,
+  ])
   const documentKey = source.src ?? source.srcDoc
-
   const ref = useRef<HTMLDivElement>(null)
   const [size, setSize] = useState<Size>({ width: 0, height: 0 })
   useLayoutEffect(() => {
@@ -174,37 +257,59 @@ export function DrawingPreview(props: DrawingPreviewProps) {
       )}
       style={style}
     >
-      <iframe
-        key={documentKey}
-        ref={props.frameRef}
-        onLoad={loaded}
-        onError={() => props.onError?.()}
-        title={
-          card || thumbnail
-            ? t('Drawing thumbnail')
-            : t('Interactive drawing preview')
-        }
-        sandbox='allow-scripts'
-        referrerPolicy='no-referrer'
-        allow={card ? "autoplay 'none'" : undefined}
-        inert={card}
-        aria-hidden={card || thumbnail || undefined}
-        tabIndex={card || thumbnail ? -1 : undefined}
-        className={cn(
-          'absolute border-0',
-          featured
-            ? 'top-1/2 left-1/2 bg-white'
-            : 'top-0 left-0 origin-top-left',
-          (card || props.width) && 'pointer-events-none'
-        )}
-        style={{
-          ...viewport,
-          transform: featured
-            ? `translate(-50%, -50%) scale(${scale})`
-            : `scale(${scale})`,
-        }}
-        {...source}
-      />
+      {issue && (
+        <p
+          role='alert'
+          className='bg-background text-destructive absolute inset-x-0 top-0 z-10 p-3 text-xs'
+        >
+          {
+            {
+              webgl: t('WebGL is unavailable.'),
+              dependency: t('Could not load Three.js.'),
+              runtime: t('Preview unavailable'),
+            }[issue]
+          }
+        </p>
+      )}
+      {(!needsThree || runtime) && (
+        <iframe
+          key={documentKey}
+          ref={(node) => {
+            frame.current = node
+            if (typeof props.frameRef === 'function') {
+              return props.frameRef(node)
+            }
+            if (props.frameRef) props.frameRef.current = node
+          }}
+          onLoad={loaded}
+          onError={() => props.onError?.()}
+          title={
+            card || thumbnail
+              ? t('Drawing thumbnail')
+              : t('Interactive drawing preview')
+          }
+          sandbox='allow-scripts'
+          referrerPolicy='no-referrer'
+          allow={card ? "autoplay 'none'" : undefined}
+          inert={card}
+          aria-hidden={card || thumbnail || undefined}
+          tabIndex={card || thumbnail ? -1 : undefined}
+          className={cn(
+            'absolute border-0',
+            featured
+              ? 'top-1/2 left-1/2 bg-white'
+              : 'top-0 left-0 origin-top-left',
+            (card || props.width) && 'pointer-events-none'
+          )}
+          style={{
+            ...viewport,
+            transform: featured
+              ? `translate(-50%, -50%) scale(${scale})`
+              : `scale(${scale})`,
+          }}
+          {...source}
+        />
+      )}
     </div>
   )
 }

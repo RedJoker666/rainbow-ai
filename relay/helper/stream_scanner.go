@@ -133,6 +133,28 @@ func WithFirstResponsePredicate(pred func(data string) bool) StreamScannerOption
 	}
 }
 
+// The reader counts wire bytes separately from decoded output. Report an
+// explicit error on overflow, including when the last complete line was valid.
+type drawingStreamReader struct {
+	reader    io.Reader
+	remaining int
+	activity  func()
+}
+
+var errDrawingStreamLimit = errors.New("drawing stream limit exceeded")
+
+func (r *drawingStreamReader) Read(p []byte) (int, error) {
+	n, err := r.reader.Read(p[:min(len(p), r.remaining+1)])
+	if n > r.remaining {
+		return 0, errDrawingStreamLimit
+	}
+	if n > 0 {
+		r.remaining -= n
+		r.activity()
+	}
+	return n, err
+}
+
 func StreamScannerHandler(c *gin.Context, resp *http.Response, info *relaycommon.RelayInfo, dataHandler func(data string, sr *StreamResult), opts ...StreamScannerOption) {
 
 	if resp == nil || dataHandler == nil {
@@ -160,9 +182,14 @@ func StreamScannerHandler(c *gin.Context, resp *http.Response, info *relaycommon
 	streamingTimeout := time.Duration(constant.StreamingTimeout) * time.Second
 
 	detection := common.GetContextKeyBool(c, constant.ContextKeyModelDetectionSample)
+	drawing, _ := common.GetContextKeyType[*relaycommon.ModelDetectionDiagnostics](c, constant.ContextKeyModelDetectionDiagnostics)
 	var scanLimit int
 	var streamBody io.Reader = resp.Body
-	if detection {
+	if detection && drawing != nil && drawing.MaxBytes > 0 {
+		scanLimit = 6*drawing.MaxBytes + (1 << 20)
+		streamingTimeout = drawing.Idle
+		streamBody = &drawingStreamReader{reader: resp.Body, remaining: 24*drawing.MaxBytes + (64 << 20), activity: drawing.Activity}
+	} else if detection {
 		scanLimit = 128 << 10
 		streamBody = io.LimitReader(streamBody, 2<<20)
 		if common.GetContextKeyBool(c, constant.ContextKeyModelDetectionResponses) {
@@ -184,6 +211,14 @@ func StreamScannerHandler(c *gin.Context, resp *http.Response, info *relaycommon
 		stopOnce    sync.Once
 	)
 
+	if reader, ok := streamBody.(*drawingStreamReader); ok {
+		reader.activity = func() {
+			ticker.Reset(streamingTimeout)
+			if drawing.Activity != nil {
+				drawing.Activity()
+			}
+		}
+	}
 	stop := func() {
 		stopOnce.Do(func() {
 			close(stopChan)
@@ -372,7 +407,11 @@ func StreamScannerHandler(c *gin.Context, resp *http.Response, info *relaycommon
 		}
 		if err := scanner.Err(); err != nil {
 			if err != io.EOF {
-				logger.LogError(c, common.LogText("scanner error: %s", err.Error()))
+				if drawing != nil {
+					drawing.StreamLimit = errors.Is(err, errDrawingStreamLimit) || errors.Is(err, bufio.ErrTooLong)
+				} else {
+					logger.LogError(c, common.LogText("scanner error: %s", err.Error()))
+				}
 				info.StreamStatus.SetEndReason(relaycommon.StreamEndReasonScannerErr, err)
 			}
 		}

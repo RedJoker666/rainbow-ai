@@ -1,11 +1,12 @@
 import { zodResolver } from '@hookform/resolvers/zod'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { LibraryBig, Plus } from 'lucide-react'
+import { Plus } from 'lucide-react'
 import { useState } from 'react'
 import { Controller, useFieldArray, useForm } from 'react-hook-form'
 import { useTranslation } from 'react-i18next'
+import { toast } from 'sonner'
 
-import { Dialog } from '@/components/dialog'
+import { CopyButton } from '@/components/copy-button'
 import { ErrorState } from '@/components/error-state'
 import { LoadingState } from '@/components/loading-state'
 import { Button } from '@/components/ui/button'
@@ -19,10 +20,22 @@ import {
   FieldSet,
 } from '@/components/ui/field'
 import { Input } from '@/components/ui/input'
+import {
+  Select,
+  SelectItem,
+  SelectContent,
+  SelectTrigger,
+  SelectValue,
+} from '@/components/ui/select'
 import { Switch } from '@/components/ui/switch'
 import { Textarea } from '@/components/ui/textarea'
 import { handleServerError } from '@/lib/handle-server-error'
-import { getServerErrorMessage } from '@/lib/server-error-message'
+import { api } from '@/lib/http-client'
+import {
+  getServerErrorMessage,
+  requireServerSuccess,
+  getServerErrorStatus,
+} from '@/lib/server-error-message'
 
 import {
   drawingPresetsKey,
@@ -41,33 +54,25 @@ import {
 
 export function DrawingPresetSettings() {
   const { t } = useTranslation()
-  const [open, setOpen] = useState(false)
-  const title = t('Drawing prompt bank')
   return (
-    <Dialog
-      open={open}
-      onOpenChange={setOpen}
-      title={title}
-      description={t(
-        'Only enabled prompts are available for drawing detection.'
-      )}
-      trigger={
-        <Button variant='outline'>
-          <LibraryBig aria-hidden='true' />
-          {title}
-        </Button>
-      }
+    <section
+      aria-label={t('Drawing prompt bank')}
+      className='grid gap-5 rounded-xl border p-5'
     >
-      {open && <PresetEditor onSaved={() => setOpen(false)} />}
-    </Dialog>
+      <p className='text-muted-foreground text-sm'>
+        {t('Only enabled prompts are available for drawing detection.')}
+      </p>
+      <PresetEditor />
+    </section>
   )
 }
 
-function PresetEditor(props: { onSaved: () => void }) {
+function PresetEditor() {
   const { t } = useTranslation()
   // Saving replaces the whole bank. Always seed a new editor from a fresh
-  // read, then keep that baseline and the draft for the lifetime of the dialog.
-  const [baseline, setBaseline] = useState<ManagedDrawingPreset[]>()
+  // read, then keep that baseline and the draft until the next save or reload.
+  const [baseline, setBaseline] =
+    useState<Awaited<ReturnType<typeof getManagedDrawingPresets>>>()
   const query = useQuery({
     queryKey: managedDrawingPresetsKey,
     queryFn: ({ signal }) => getManagedDrawingPresets(signal),
@@ -76,10 +81,21 @@ function PresetEditor(props: { onSaved: () => void }) {
     meta: { errorToast: false },
   })
   if (baseline === undefined && query.isFetchedAfterMount && query.isSuccess) {
-    setBaseline(query.data.presets)
+    setBaseline(query.data)
   }
   if (baseline) {
-    return <PresetForm presets={baseline} onSaved={props.onSaved} />
+    return (
+      <PresetForm
+        key={baseline.revision}
+        {...baseline}
+        onRefresh={() =>
+          void query.refetch().then((result) => {
+            if (result.isSuccess) setBaseline(result.data)
+          })
+        }
+        onSaved={setBaseline}
+      />
+    )
   }
   if (query.isError && !query.isFetching) {
     return (
@@ -101,18 +117,30 @@ function PresetEditor(props: { onSaved: () => void }) {
 
 function PresetForm(props: {
   presets: ManagedDrawingPreset[]
-  onSaved: () => void
+  revision?: string
+  onRefresh: () => void
+  onSaved: (saved: Awaited<ReturnType<typeof saveDrawingPresets>>) => void
 }) {
   const { t } = useTranslation()
   const client = useQueryClient()
+  const technologies = [
+    { value: 'auto', label: t('Auto') },
+    { value: 'svg', label: 'SVG' },
+    { value: 'canvas', label: 'Canvas' },
+    { value: 'three', label: 'Three.js' },
+  ]
   const form = useForm<DrawingPresetDraft, unknown, DrawingPresetForm>({
     resolver: zodResolver(drawingPresetFormSchema(t, props.presets)),
     defaultValues: {
       presets: props.presets.map((preset) => ({
         presetId: preset.id,
+        category: preset.category,
+        difficulty: preset.difficulty,
+        technology: preset.technology,
+        cover: preset.cover,
         title: preset.title,
         prompt: preset.prompt,
-        checks: visualChecksDraft(preset.checks),
+        checks: visualChecksDraft(preset.requirements ?? preset.checks),
         enabled: preset.enabled,
       })),
     },
@@ -121,28 +149,48 @@ function PresetForm(props: {
     control: form.control,
     name: 'presets',
   })
+  const preview = useMutation({
+    mutationFn: async (index: number) => {
+      const { presets } = drawingPresetFormSchema(t, props.presets).parse(
+        form.getValues()
+      )
+      const { presetId, ...preset } = presets[index]
+      const { data } = await api.post(
+        '/api/option/model-detection/drawing/preview',
+        {
+          ...preset,
+          id: presetId,
+          custom_review: props.presets[index]?.custom_review ?? !presetId,
+        }
+      )
+      requireServerSuccess(data)
+      return { index, prompt: String(data.data.prompt) }
+    },
+  })
   const fallback = t('Could not save the drawing prompt bank.')
   const mutation = useMutation({
     mutationFn: (values: DrawingPresetForm) =>
       saveDrawingPresets(
-        values.presets.map((preset) => ({
-          id: preset.presetId,
-          title: preset.title,
-          prompt: preset.prompt,
-          checks: preset.checks,
-          enabled: preset.enabled,
-        }))
+        values.presets.map(({ presetId, ...preset }) => ({
+          ...(presetId && { id: presetId }),
+          ...preset,
+        })),
+        props.revision
       ),
     onError: (error) => handleServerError(error, fallback),
     onSuccess: (saved) => {
       client.setQueryData(managedDrawingPresetsKey, saved)
       void client.invalidateQueries({ queryKey: managedDrawingPresetsKey })
       void client.invalidateQueries({ queryKey: drawingPresetsKey })
-      props.onSaved()
+      props.onSaved(saved)
+      toast.success(t('Saved'))
     },
   })
   return (
-    <form onSubmit={form.handleSubmit((values) => mutation.mutate(values))}>
+    <form
+      onChange={() => preview.reset()}
+      onSubmit={form.handleSubmit((values) => mutation.mutate(values))}
+    >
       <FieldGroup>
         {fields.map((field, index) => {
           const errors = form.formState.errors.presets?.[index]
@@ -172,6 +220,59 @@ function PresetForm(props: {
                   errors={[errors?.title]}
                 />
               </Field>
+              <div className='grid gap-3 sm:grid-cols-2'>
+                {(
+                  [
+                    ['category', t('Category'), 40],
+                    ['difficulty', t('Difficulty'), 24],
+                    ['cover', t('Featured cover ID'), 32],
+                  ] as const
+                ).map(([name, label, max]) => (
+                  <Field key={name}>
+                    <FieldLabel htmlFor={`${field.id}-${name}`}>
+                      {label}
+                    </FieldLabel>
+                    <Input
+                      id={`${field.id}-${name}`}
+                      maxLength={max}
+                      {...form.register(`presets.${index}.${name}`)}
+                    />
+                  </Field>
+                ))}
+                <Field>
+                  <FieldLabel htmlFor={`${field.id}-technology`}>
+                    {t('Technology')}
+                  </FieldLabel>
+                  <Controller
+                    control={form.control}
+                    name={`presets.${index}.technology`}
+                    render={({ field: technology }) => (
+                      <Select
+                        value={technology.value || 'auto'}
+                        items={technologies}
+                        onValueChange={(value) => {
+                          preview.reset()
+                          technology.onChange(value === 'auto' ? '' : value)
+                        }}
+                      >
+                        <SelectTrigger
+                          id={`${field.id}-technology`}
+                          className='w-full'
+                        >
+                          <SelectValue />
+                        </SelectTrigger>
+                        <SelectContent>
+                          {technologies.map((item) => (
+                            <SelectItem key={item.value} value={item.value}>
+                              {item.label}
+                            </SelectItem>
+                          ))}
+                        </SelectContent>
+                      </Select>
+                    )}
+                  />
+                </Field>
+              </div>
               <Field data-invalid={Boolean(errors?.prompt)}>
                 <FieldLabel htmlFor={`${field.id}-prompt`}>
                   {t('Prompt')}
@@ -207,6 +308,25 @@ function PresetForm(props: {
                   errors={[errors?.checks]}
                 />
               </Field>
+              <Button
+                type='button'
+                variant='outline'
+                disabled={preview.isPending}
+                onClick={form.handleSubmit(() => preview.mutate(index))}
+              >
+                {t('Preview')}
+              </Button>
+              {preview.data?.index === index && (
+                <div>
+                  <CopyButton value={preview.data.prompt} />
+                  <pre className='text-xs break-all whitespace-pre-wrap'>
+                    {preview.data.prompt}
+                  </pre>
+                </div>
+              )}
+              {preview.variables === index && preview.isError && (
+                <p role='alert'>{t('Preview unavailable')}</p>
+              )}
               <Field orientation='horizontal'>
                 <FieldLabel id={`${field.id}-enabled`}>
                   {t('Enabled')}
@@ -229,7 +349,16 @@ function PresetForm(props: {
         })}
         {mutation.isError && (
           <p role='alert' className='text-destructive text-sm'>
-            {getServerErrorMessage(mutation.error, fallback)}
+            {getServerErrorStatus(mutation.error) === 409 ? (
+              <>
+                {t('Check the settings or reload to resolve a conflict.')}{' '}
+                <Button variant='link' type='button' onClick={props.onRefresh}>
+                  {t('Reload')}
+                </Button>
+              </>
+            ) : (
+              getServerErrorMessage(mutation.error, fallback)
+            )}
           </p>
         )}
         <div className='flex flex-wrap items-center justify-between gap-2'>

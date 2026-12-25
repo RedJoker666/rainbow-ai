@@ -25,7 +25,7 @@ var drawingFence = regexp.MustCompile("(?is)```(?:html|svg)?[ \\t]*\\r?\\n?(.*?)
 // Keep the original markup (including script contents) but never publish a
 // model's preamble or postscript. A closing tag inside script text is not EOF.
 func featuredMarkup(reply string) string {
-	if len(reply) > detectionTextLimit || !utf8.ValidString(reply) || strings.ContainsRune(reply, 0) {
+	if len(reply) > model.MaxDrawingBytes || !utf8.ValidString(reply) || strings.ContainsRune(reply, 0) {
 		return ""
 	}
 	if match := drawingFence.FindStringSubmatch(reply); match != nil {
@@ -88,11 +88,11 @@ func featuredMarkup(reply string) string {
 
 // The same check is used for history hints, preview and the locked publish
 // read. Never infer a site poll from a missing token binding or a user's role.
-func featuredCandidate(round model.ModelDetectionRound, raster []byte, actorID int, now int64) (model.FeaturedArtwork, error) {
+func featuredCandidate(round model.ModelDetectionRound, raster []byte, actorID int, cutoff int64) (model.FeaturedArtwork, error) {
 	var item model.FeaturedArtwork
 	if round.Kind != model.DetectionDrawing || round.Execution != model.DetectionCompleted || !round.HasArtwork ||
-		round.Failure != "" || round.CreatedAt < now-model.ModelDetectionArtworkRetentionDays*86400 ||
-		round.TargetGroup != model.FeaturedArtworkGroup || strings.TrimSpace(round.TargetModel) == "" {
+		round.Failure != "" || round.CreatedAt < cutoff ||
+		strings.TrimSpace(round.TargetModel) == "" {
 		return item, model.ErrFeaturedForbidden
 	}
 	var snapshot detectionSnapshot
@@ -118,6 +118,9 @@ func featuredCandidate(round model.ModelDetectionRound, raster []byte, actorID i
 	switch round.Result {
 	case "html":
 		item.Format = "html"
+		if snapshot.ContentBytes > 0 {
+			snapshot.Reply = round.Markup
+		}
 		item.HTML = model.LongText(featuredMarkup(snapshot.Reply))
 		if item.HTML == "" {
 			return model.FeaturedArtwork{}, model.ErrFeaturedForbidden

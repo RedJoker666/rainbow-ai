@@ -34,7 +34,7 @@ type ItemEdit = {
 
 type LayoutDraft = { ids: string[]; default_id: string; revision: number }
 
-export default function FeaturedManagement(props: { onClose: () => void }) {
+export default function FeaturedManagement(props: { onClose?: () => void }) {
   const { t } = useTranslation()
   const query = useManagedFeaturedGallery(true)
   const layout = useLayoutFeatured()
@@ -79,48 +79,73 @@ export default function FeaturedManagement(props: { onClose: () => void }) {
   const showError = denied || (query.isError && !draft && !edit)
   const visibility = edit?.item.published ? t('Unpublish') : t('Republish')
 
-  return (
-    <Dialog
-      open
-      title={t('Manage featured artwork')}
-      description={t(
-        'The default artwork appears in the center when the gallery opens.'
-      )}
-      showCloseButton={!writing}
-      onOpenChange={(open) => {
-        if (!open && !writing) props.onClose()
-      }}
-      footer={
-        draft &&
-        !denied && (
-          <div className='grid w-full gap-3'>
-            <FeaturedSaveError
-              error={layout.error}
-              busy={busy}
-              onReload={reload}
-            />
-            <div className='flex flex-wrap justify-end gap-2'>
-              <Button variant='outline' disabled={busy} onClick={resetLayout}>
-                {t('Discard changes')}
-              </Button>
-              <Button
-                disabled={busy || getServerErrorStatus(layout.error) === 409}
-                onClick={() =>
-                  layout.mutate(draft, {
-                    onSuccess: () => {
-                      toast.success(t('Saved successfully'))
-                      resetLayout()
-                    },
-                  })
-                }
-              >
-                {layout.isPending ? t('Saving...') : t('Save changes')}
-              </Button>
-            </div>
-          </div>
-        )
-      }
-    >
+  const footer = draft && !denied && (
+    <div className='grid w-full gap-3'>
+      <FeaturedSaveError error={layout.error} busy={busy} onReload={reload} />
+      <div className='flex flex-wrap justify-end gap-2'>
+        <Button variant='outline' disabled={busy} onClick={resetLayout}>
+          {t('Discard changes')}
+        </Button>
+        <Button
+          disabled={busy || getServerErrorStatus(layout.error) === 409}
+          onClick={() =>
+            layout.mutate(draft, {
+              onSuccess: () => {
+                toast.success(t('Saved successfully'))
+                resetLayout()
+              },
+            })
+          }
+        >
+          {layout.isPending ? t('Saving...') : t('Save changes')}
+        </Button>
+      </div>
+    </div>
+  )
+  const rename = edit?.type === 'rename' && !denied && (
+    <FeaturedTitleForm
+      title={edit.item.title}
+      busy={busy}
+      error={update.error}
+      submitLabel={t('Save changes')}
+      onCancel={closeEdit}
+      onReload={reload}
+      onSave={(title) => saveItem({ title })}
+    />
+  )
+  const explanation = edit?.item.published
+    ? t('Unpublishing hides this artwork but keeps a copy for later.')
+    : t('All signed-in users will be able to view this artwork.')
+  const details = edit?.type === 'visibility' && !denied && (
+    <>
+      <p className='font-medium break-all'>{edit.item.title}</p>
+      <FeaturedSaveError error={update.error} busy={busy} onReload={reload} />
+    </>
+  )
+  if (!props.onClose && rename) return rename
+  if (!props.onClose && details) {
+    return (
+      <section className='grid gap-4 rounded-xl border p-5'>
+        <h3 className='font-semibold'>{visibility}</h3>
+        {details}
+        <p>{explanation}</p>
+        <div className='flex gap-2'>
+          <Button variant='outline' disabled={busy} onClick={closeEdit}>
+            {t('Cancel')}
+          </Button>
+          <Button
+            variant={edit.item.published ? 'destructive' : 'default'}
+            disabled={busy || getServerErrorStatus(update.error) === 409}
+            onClick={() => saveItem({ published: !edit.item.published })}
+          >
+            {visibility}
+          </Button>
+        </div>
+      </section>
+    )
+  }
+  const content = (
+    <>
       {(query.isPending || showError) && (
         <FeaturedLoadState
           title={t('Could not load featured artwork.')}
@@ -146,7 +171,7 @@ export default function FeaturedManagement(props: { onClose: () => void }) {
           }}
         />
       )}
-      {edit?.type === 'rename' && !denied && (
+      {rename && props.onClose && (
         <Dialog
           open
           title={t('Rename')}
@@ -155,43 +180,51 @@ export default function FeaturedManagement(props: { onClose: () => void }) {
             if (!open && !busy) closeEdit()
           }}
         >
-          <FeaturedTitleForm
-            title={edit.item.title}
-            busy={busy}
-            error={update.error}
-            submitLabel={t('Save changes')}
-            onCancel={closeEdit}
-            onReload={reload}
-            onSave={(title) => saveItem({ title })}
-          />
+          {rename}
         </Dialog>
       )}
-      {edit?.type === 'visibility' && !denied && (
+      {edit?.type === 'visibility' && !denied && props.onClose && (
         <ConfirmDialog
           open
           onOpenChange={(open) => {
             if (!open && !busy) closeEdit()
           }}
           title={visibility}
-          desc={
-            edit.item.published
-              ? t('Unpublishing hides this artwork but keeps a copy for later.')
-              : t('All signed-in users will be able to view this artwork.')
-          }
+          desc={explanation}
           confirmText={visibility}
           destructive={edit.item.published}
           isLoading={busy}
           disabled={getServerErrorStatus(update.error) === 409}
           handleConfirm={() => saveItem({ published: !edit.item.published })}
         >
-          <p className='font-medium break-all'>{edit.item.title}</p>
-          <FeaturedSaveError
-            error={update.error}
-            busy={busy}
-            onReload={reload}
-          />
+          {details}
         </ConfirmDialog>
       )}
+    </>
+  )
+  if (!props.onClose) {
+    return (
+      <section className='grid min-w-0 gap-5 rounded-xl border p-5'>
+        <p className='text-muted-foreground'>
+          {t('The default artwork appears first in the gallery.')}
+        </p>
+        {content}
+        {footer}
+      </section>
+    )
+  }
+  return (
+    <Dialog
+      open
+      title={t('Manage featured artwork')}
+      description={t('The default artwork appears first in the gallery.')}
+      showCloseButton={!writing}
+      onOpenChange={(open) => {
+        if (!open && !writing) props.onClose?.()
+      }}
+      footer={footer}
+    >
+      {content}
     </Dialog>
   )
 }
