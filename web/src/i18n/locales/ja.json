@@ -5441,6 +5441,8 @@
     "Prompt Details": "プロンプトの詳細",
     "Prompt price ($/1M tokens)": "プロンプト価格 (100万トークンあたり$)",
     "Prompt sent to the model": "モデルに送信したプロンプト",
+    "View full prompt": "プロンプト全体を表示",
+    "Hide full prompt": "プロンプト全体を隠す",
     "Prompt title": "プロンプトのタイトル",
     "Prompts expired. Review the new set and start again.": "プロンプトの有効期限が切れました。新しいセットを確認して再開してください。",
     "Proprietary": "プロプライエタリ",

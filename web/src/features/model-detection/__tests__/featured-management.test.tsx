@@ -8,6 +8,8 @@ import {
   within,
 } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
+import { AxiosHeaders, type AxiosAdapter } from 'axios'
+import { StrictMode } from 'react'
 import { toast } from 'sonner'
 import { afterEach, expect, it, vi } from 'vitest'
 
@@ -17,9 +19,11 @@ import { useAuthStore } from '@/stores/auth-store'
 
 import { DetectionHistory } from '../detection-history'
 import FeaturedManagement from '../featured-management'
+import type { DrawingPreset } from '../history-api'
 
 const endpoint = '/api/option/model-detection/featured'
 const history = '/api/user/model-detection/history'
+const originalAdapter = api.defaults.adapter
 const manage = 'Manage featured artwork'
 const visibility = 'All signed-in users will be able to view this artwork.'
 const png =
@@ -96,29 +100,55 @@ function renderHistory(
     admin?: boolean
     kind?: 'drawing' | 'fingerprint'
     items?: object[]
+    pages?: ({ items: object[]; next: string } | Error)[]
     collection?: () => object
+    presets?: DrawingPreset[]
+    detail?: () => Promise<object>
+    groups?: () => object
   } = {}
 ) {
   const admin = options.admin ?? true
   signIn('current', admin)
   const get = vi.spyOn(api, 'get').mockImplementation(async (path) => {
+    if (path === '/api/user/groups') {
+      return {
+        data: {
+          success: true,
+          data: options.groups?.() ?? { [round.group]: { ratio: 1, desc: '' } },
+        },
+      }
+    }
     if (path === endpoint) {
       return {
         data: { success: true, data: options.collection?.() ?? gallery },
       }
     }
     if (path === history) {
+      const page = options.pages?.shift()
+      if (page instanceof Error) throw page
       return {
         data: {
           success: true,
-          data: { items: options.items ?? [round], next: '' },
+          data: page ?? {
+            items: options.items ?? [round],
+            next: '',
+          },
         },
       }
+    }
+    if (options.detail) {
+      return { data: { success: true, data: await options.detail() } }
     }
     return {
       data: {
         success: true,
-        data: { round, snapshot: { prompt: 'Private prompt' } },
+        data: {
+          round,
+          snapshot: {
+            prompt: 'Private prompt',
+            reply: '<html><body>Artwork</body></html>',
+          },
+        },
       },
     }
   })
@@ -140,6 +170,7 @@ function renderHistory(
         mine={false}
         onMine={vi.fn()}
         preset=''
+        presets={options.presets}
         onDetail={vi.fn()}
       />
     </QueryClientProvider>
@@ -148,8 +179,272 @@ function renderHistory(
 }
 
 afterEach(() => {
+  api.defaults.adapter = originalAdapter
   useAuthStore.getState().auth.reset()
   vi.restoreAllMocks()
+})
+
+it('loads drawing history after StrictMode cancels the initial group request', async () => {
+  signIn('refresh', false)
+  const adapter: AxiosAdapter = async (config) => {
+    let data: object = { round, snapshot: { reply: '<html>Artwork</html>' } }
+    if (config.url === '/api/user/groups') {
+      data = { [round.group]: { ratio: 1, desc: '' } }
+    }
+    if (config.url === history) data = { items: [round], next: '' }
+    return {
+      data: { success: true, data },
+      status: 200,
+      statusText: 'OK',
+      headers: new AxiosHeaders(),
+      config,
+    }
+  }
+  api.defaults.adapter = adapter
+  const client = new QueryClient({
+    defaultOptions: { queries: { retry: false, gcTime: 0 } },
+  })
+  render(
+    <StrictMode>
+      <QueryClientProvider client={client}>
+        <DetectionHistory
+          kind='drawing'
+          mine={false}
+          onMine={vi.fn()}
+          preset=''
+          onDetail={vi.fn()}
+        />
+      </QueryClientProvider>
+    </StrictMode>
+  )
+  expect(
+    await screen.findByRole('button', { name: /draw-model/ })
+  ).toBeVisible()
+  expect(
+    screen.queryByText('Could not load detection history.')
+  ).not.toBeInTheDocument()
+})
+
+it('retries the group lookup and loads history after a temporary failure', async () => {
+  let unavailable = true
+  const { user } = renderHistory({
+    groups: () => {
+      if (unavailable) throw new Error('Groups unavailable')
+      return { [round.group]: { ratio: 1, desc: '' } }
+    },
+  })
+  expect(await screen.findByRole('alert')).toHaveTextContent(
+    'Could not load detection history.'
+  )
+  unavailable = false
+  await user.click(screen.getByRole('button', { name: 'Retry' }))
+  expect(
+    await screen.findByRole('button', { name: /draw-model/ })
+  ).toBeVisible()
+  expect(screen.queryByRole('alert')).not.toBeInTheDocument()
+})
+
+it('uses the renamed prompt in the grid and list placeholders while artwork is still loading', async () => {
+  const { finish, pending } = pendingWrite()
+  const renamed = { ...round, preset_id: 'solar-eclipse' }
+  const title = 'Moonlit harbor'
+  const { user } = renderHistory({
+    items: [renamed],
+    presets: [
+      {
+        id: 'solar-eclipse',
+        version: '2',
+        title,
+        custom_review: true,
+        checks: [],
+      },
+    ],
+    detail: async () => {
+      await pending
+      return {
+        round: renamed,
+        snapshot: { reply: '<html><body>Harbor</body></html>' },
+      }
+    },
+  })
+  try {
+    await screen.findByRole('button', { name: /draw-model/ })
+    expect(screen.queryByText('Solar eclipse')).not.toBeInTheDocument()
+    expect(screen.getAllByText(title)).toHaveLength(2)
+    expect(screen.queryByTitle('Drawing thumbnail')).not.toBeInTheDocument()
+    await user.click(screen.getByRole('button', { name: 'List' }))
+    expect(screen.queryByText('Solar eclipse')).not.toBeInTheDocument()
+    expect(screen.getAllByText(title)).toHaveLength(2)
+  } finally {
+    finish()
+  }
+  expect(await screen.findByTitle('Drawing thumbnail')).toHaveAttribute(
+    'sandbox',
+    'allow-scripts'
+  )
+})
+
+it('shows HTML artwork and hides failed or non-selectable group records in drawing history', async () => {
+  renderHistory({
+    items: [
+      round,
+      {
+        ...round,
+        id: '4'.repeat(32),
+        model: 'failed-model',
+        execution: 'failed',
+      },
+      {
+        ...round,
+        id: '5'.repeat(32),
+        model: 'hidden-model',
+        group: 'private-group',
+      },
+    ],
+  })
+  expect(
+    await screen.findByRole('button', { name: /draw-model/ })
+  ).toBeVisible()
+  expect(screen.queryByText('failed-model')).not.toBeInTheDocument()
+  expect(screen.queryByText('hidden-model')).not.toBeInTheDocument()
+  expect(await screen.findByTitle('Drawing thumbnail')).toHaveAttribute(
+    'sandbox',
+    'allow-scripts'
+  )
+})
+
+it('continues to the next page when all records on the first page are hidden', async () => {
+  const { get, user } = renderHistory({
+    pages: [
+      { items: [{ ...round, group: 'private-group' }], next: 'next-page' },
+      { items: [round], next: '' },
+    ],
+  })
+  expect(
+    await screen.findByRole('button', { name: /draw-model/ })
+  ).toBeVisible()
+  expect(get.mock.calls.filter(([url]) => url === history)).toHaveLength(2)
+  await user.click(screen.getByRole('button', { name: 'List' }))
+  expect(screen.getByText(round.group)).toBeVisible()
+  expect(screen.queryByText('private-group')).not.toBeInTheDocument()
+})
+
+it('requests four records per page and replaces the visible page when navigating', async () => {
+  const firstPage = ['a', 'b', 'c', 'd'].map((id) => ({
+    ...round,
+    id: id.repeat(32),
+    model: `model-${id}`,
+  }))
+  const secondPage = { ...round, id: 'e'.repeat(32), model: 'model-e' }
+  const { get, user } = renderHistory({
+    pages: [
+      { items: firstPage, next: 'page-two' },
+      { items: [secondPage], next: '' },
+    ],
+  })
+  await screen.findByRole('button', { name: /model-a/ })
+  expect(screen.getAllByRole('button', { name: /model-[a-e]/ })).toHaveLength(4)
+  expect(
+    get.mock.calls.find(([url]) => url === history)?.[1]?.params
+  ).toMatchObject({ limit: 4, cursor: '' })
+  expect(screen.getByRole('button', { name: 'Previous page' })).toBeDisabled()
+  expect(get.mock.calls.filter(([url]) => url === history)).toHaveLength(1)
+  await user.click(screen.getByRole('button', { name: 'Next page' }))
+  expect(await screen.findByRole('button', { name: /model-e/ })).toBeVisible()
+  expect(
+    screen.queryByRole('button', { name: /model-a/ })
+  ).not.toBeInTheDocument()
+  expect(screen.getByRole('button', { name: 'Next page' })).toBeDisabled()
+  await user.click(screen.getByRole('button', { name: 'Previous page' }))
+  expect(await screen.findByRole('button', { name: /model-a/ })).toBeVisible()
+  expect(get.mock.calls.filter(([url]) => url === history)).toHaveLength(2)
+  await user.click(screen.getByRole('button', { name: 'Next page' }))
+  await user.type(
+    screen.getByRole('textbox', { name: 'Detection model' }),
+    'filter'
+  )
+  expect(
+    await screen.findByRole('button', { name: /draw-model/ })
+  ).toBeVisible()
+  expect(screen.getByRole('button', { name: 'Previous page' })).toBeDisabled()
+})
+
+it('fills a four-artwork page across filtered records without querying later pages early', async () => {
+  const visible = ['a', 'b', 'c', 'd'].map((id) => ({
+    ...round,
+    id: id.repeat(32),
+    model: `model-${id}`,
+  }))
+  const { get } = renderHistory({
+    pages: [
+      {
+        items: [
+          visible[0],
+          { ...round, id: 'e'.repeat(32), group: 'private' },
+          visible[1],
+        ],
+        next: 'more',
+      },
+      { items: visible.slice(2), next: 'later' },
+    ],
+  })
+  await screen.findByRole('button', { name: /model-d/ })
+  expect(screen.getAllByRole('button', { name: /model-[a-d]/ })).toHaveLength(4)
+  expect(
+    get.mock.calls
+      .filter(([url]) => url === history)
+      .map(([, config]) => config?.params)
+  ).toMatchObject([
+    { limit: 4, cursor: '' },
+    { limit: 2, cursor: 'more' },
+  ])
+})
+
+it('keeps the current page when later records are all hidden', async () => {
+  const visible = ['a', 'b', 'c', 'd'].map((id) => ({
+    ...round,
+    id: id.repeat(32),
+    model: `model-${id}`,
+  }))
+  const { user } = renderHistory({
+    pages: [
+      { items: visible, next: 'hidden' },
+      { items: [{ ...round, group: 'private' }], next: '' },
+    ],
+  })
+  await screen.findByRole('button', { name: /model-a/ })
+  await user.click(screen.getByRole('button', { name: 'Next page' }))
+  await waitFor(() =>
+    expect(screen.getByRole('button', { name: 'Next page' })).toBeDisabled()
+  )
+  expect(screen.getByRole('button', { name: /model-a/ })).toBeVisible()
+  expect(screen.queryByText('No detection records')).not.toBeInTheDocument()
+})
+
+it('keeps the current page when the next-page request fails and advances after retry', async () => {
+  const visible = ['a', 'b', 'c', 'd'].map((id) => ({
+    ...round,
+    id: id.repeat(32),
+    model: `model-${id}`,
+  }))
+  const { user } = renderHistory({
+    pages: [
+      { items: visible, next: 'more' },
+      new Error('History temporarily unavailable'),
+      { items: [{ ...round, id: 'e'.repeat(32), model: 'model-e' }], next: '' },
+    ],
+  })
+  await screen.findByRole('button', { name: /model-a/ })
+  await user.click(screen.getByRole('button', { name: 'Next page' }))
+  expect(await screen.findByRole('alert')).toHaveTextContent(
+    'Could not load detection history.'
+  )
+  expect(screen.getByRole('button', { name: /model-a/ })).toBeVisible()
+  await user.click(screen.getByRole('button', { name: 'Retry' }))
+  expect(await screen.findByRole('button', { name: /model-e/ })).toBeVisible()
+  expect(
+    screen.queryByRole('button', { name: /model-a/ })
+  ).not.toBeInTheDocument()
 })
 
 it.each([{ admin: false }, { kind: 'fingerprint' as const }])(
@@ -526,7 +821,10 @@ it('renames a retained copy without reloading its expired history or changing it
     { revision: 7, title: 'Dusk' },
   ])
   expect(
-    get.mock.calls.every(([url]) => url === endpoint || url === history)
+    get.mock.calls.every(
+      ([url]) =>
+        url === endpoint || url === history || url === '/api/user/groups'
+    )
   ).toBe(true)
 })
 

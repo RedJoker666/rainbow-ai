@@ -5441,6 +5441,8 @@
     "Prompt Details": "Détails de l'invite",
     "Prompt price ($/1M tokens)": "Prix du prompt ($/1M de jetons)",
     "Prompt sent to the model": "Consigne envoyée au modèle",
+    "View full prompt": "Afficher le prompt complet",
+    "Hide full prompt": "Masquer le prompt complet",
     "Prompt title": "Titre du sujet",
     "Prompts expired. Review the new set and start again.": "Les invites ont expiré. Vérifiez le nouveau lot et relancez la détection.",
     "Proprietary": "Propriétaire",

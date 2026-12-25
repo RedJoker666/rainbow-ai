@@ -334,9 +334,6 @@ export function FingerprintWorkbench(
           {t(
             'Detection sends up to three requests to the selected model. Standard usage charges apply.'
           )}{' '}
-          {t(
-            'Signed-in users can view saved results. Your username is masked.'
-          )}
         </p>
         {keysQuery.isSuccess && keys.length === 0 && (
           <p role='status' className='text-muted-foreground text-sm'>

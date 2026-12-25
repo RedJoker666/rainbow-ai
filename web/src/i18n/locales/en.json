@@ -5441,6 +5441,8 @@
     "Prompt Details": "Prompt Details",
     "Prompt price ($/1M tokens)": "Prompt price ($/1M tokens)",
     "Prompt sent to the model": "Prompt sent to the model",
+    "View full prompt": "View full prompt",
+    "Hide full prompt": "Hide full prompt",
     "Prompt title": "Prompt title",
     "Prompts expired. Review the new set and start again.": "Prompts expired. Review the new set and start again.",
     "Proprietary": "Proprietary",

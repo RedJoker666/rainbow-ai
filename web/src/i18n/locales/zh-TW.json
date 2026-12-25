@@ -5441,6 +5441,8 @@
     "Prompt Details": "提示詞詳情",
     "Prompt price ($/1M tokens)": "提示詞價格（美元/100 萬 token）",
     "Prompt sent to the model": "實際下發的題目",
+    "View full prompt": "查看完整提示詞",
+    "Hide full prompt": "收合完整提示詞",
     "Prompt title": "題目標題",
     "Prompts expired. Review the new set and start again.": "提示詞已過期。查看新的一組後重新開始。",
     "Proprietary": "商業閉源",

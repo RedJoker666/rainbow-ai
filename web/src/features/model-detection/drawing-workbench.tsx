@@ -1,5 +1,6 @@
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import {
+  ChevronDown,
   Bike,
   Eclipse,
   TrainFront,
@@ -12,6 +13,11 @@ import { useTranslation } from 'react-i18next'
 
 import { CopyButton } from '@/components/copy-button'
 import { Button } from '@/components/ui/button'
+import {
+  Collapsible,
+  CollapsibleContent,
+  CollapsibleTrigger,
+} from '@/components/ui/collapsible'
 import { Input } from '@/components/ui/input'
 import {
   Select,
@@ -40,10 +46,7 @@ import {
   runDrawing,
   type DrawingPreset,
 } from './history-api'
-import {
-  drawingPresetTitle,
-  drawingReviewEntries,
-} from './history-presentation'
+import { drawingPresetTitle } from './history-presentation'
 
 const illustrations: Record<string, [typeof Bike, string]> = {
   'flamingo-bike': [Bike, 'bg-rose-500/10 text-rose-500'],
@@ -222,6 +225,7 @@ function Challenge(
   const [model, setModel] = useState('')
   const [running, setRunning] = useState(false)
   const [error, setError] = useState('')
+  const [promptOpen, setPromptOpen] = useState(false)
   const [confirmed, setConfirmed] = useState(props.selected.input_version)
   const submission = useRef<string | undefined>(undefined)
   const abortRef = useRef<AbortController | null>(null)
@@ -242,6 +246,7 @@ function Challenge(
   const keyItems = detectionKeyItems(keys, t)
   const preset = props.selected
   const prompt = preset.request_prompt ?? preset.prompt ?? ''
+  const promptPreview = prompt.split('\n').slice(0, 3).join('\n')
   const changed = confirmed !== preset.input_version
   const start = async () => {
     if (!keyId || !model || running || abortRef.current) return
@@ -366,7 +371,6 @@ function Challenge(
         {t(
           'Drawing detection sends one request to the selected model. Standard usage charges apply.'
         )}{' '}
-        {t('Signed-in users can view saved results. Your username is masked.')}
       </p>
       {keysQuery.isSuccess && !keys.length && <p>{t('No API key yet')}</p>}
       {modelsQuery.isSuccess && !models.length && (
@@ -375,26 +379,37 @@ function Challenge(
       {(keysQuery.isError || modelsQuery.isError || error) && (
         <p role='alert'>{error || t('Could not load detection options.')}</p>
       )}
-      <p className='whitespace-pre-wrap'>{preset.prompt}</p>
-      {preset.checks.length > 0 && (
-        <section>
-          <h3 className='font-medium'>{t('Visual review checklist')}</h3>
-          <ul className='grid list-disc gap-1 ps-4 text-sm'>
-            {drawingReviewEntries(t, preset.checks, true).map(
-              ({ key, label }) => (
-                <li key={key}>{label}</li>
-              )
-            )}
-          </ul>
-        </section>
-      )}
-      <div className='bg-muted/40 rounded-lg border p-4'>
-        <h3 className='flex items-center justify-between font-medium'>
-          {t('Prompt sent to the model')}
-          <CopyButton value={prompt} aria-label={t('Copy prompt')} />
-        </h3>
-        <p className='text-sm break-words whitespace-pre-wrap'>{prompt}</p>
-      </div>
+      <Collapsible
+        open={promptOpen}
+        onOpenChange={setPromptOpen}
+        className='bg-muted/40 rounded-lg border p-4'
+      >
+        <div className='flex items-center justify-between gap-3'>
+          <h3 className='font-medium'>{t('Prompt sent to the model')}</h3>
+          <div className='flex shrink-0 items-center gap-1'>
+            <CollapsibleTrigger
+              render={<Button variant='ghost' size='sm' className='group' />}
+            >
+              {promptOpen ? t('Hide full prompt') : t('View full prompt')}
+              <ChevronDown
+                aria-hidden='true'
+                className='size-4 transition-transform group-aria-expanded:rotate-180'
+              />
+            </CollapsibleTrigger>
+            <CopyButton value={prompt} aria-label={t('Copy prompt')} />
+          </div>
+        </div>
+        {!promptOpen && (
+          <p className='text-muted-foreground mt-2 line-clamp-3 text-sm break-words whitespace-pre-wrap'>
+            {promptPreview}
+          </p>
+        )}
+        <CollapsibleContent>
+          <p className='mt-3 border-t pt-3 text-sm break-words whitespace-pre-wrap'>
+            {prompt}
+          </p>
+        </CollapsibleContent>
+      </Collapsible>
       {changed && (
         <Button
           onClick={() => {

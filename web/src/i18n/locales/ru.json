@@ -5441,6 +5441,8 @@
     "Prompt Details": "Детали промпта",
     "Prompt price ($/1M tokens)": "Цена промпта ($/1 млн токенов)",
     "Prompt sent to the model": "Задание, отправленное модели",
+    "View full prompt": "Показать полный промпт",
+    "Hide full prompt": "Скрыть полный промпт",
     "Prompt title": "Название задания",
     "Prompts expired. Review the new set and start again.": "Срок действия подсказок истёк. Проверьте новый набор и начните снова.",
     "Proprietary": "Проприетарная",

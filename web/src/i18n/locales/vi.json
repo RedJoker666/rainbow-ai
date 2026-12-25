@@ -5441,6 +5441,8 @@
     "Prompt Details": "Chi tiết lời nhắc",
     "Prompt price ($/1M tokens)": "Giá prompt ($/1 triệu token)",
     "Prompt sent to the model": "Đề bài đã gửi cho mô hình",
+    "View full prompt": "Xem prompt đầy đủ",
+    "Hide full prompt": "Ẩn prompt đầy đủ",
     "Prompt title": "Tiêu đề đề bài",
     "Prompts expired. Review the new set and start again.": "Lời nhắc đã hết hạn. Xem bộ mới rồi bắt đầu lại.",
     "Proprietary": "Độc quyền",

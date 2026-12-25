@@ -1,9 +1,10 @@
-import { useInfiniteQuery } from '@tanstack/react-query'
-import { ChevronDown } from 'lucide-react'
+import { useInfiniteQuery, useQuery } from '@tanstack/react-query'
+import { ChevronDown, ChevronLeft, ChevronRight } from 'lucide-react'
 import { lazy, Suspense, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 
 import { EmptyState } from '@/components/empty-state'
+import { ErrorState } from '@/components/error-state'
 import { LoadingState } from '@/components/loading-state'
 import { StatusBadge } from '@/components/status-badge'
 import { Badge } from '@/components/ui/badge'
@@ -15,6 +16,11 @@ import {
 } from '@/components/ui/collapsible'
 import { Input } from '@/components/ui/input'
 import {
+  Pagination,
+  PaginationContent,
+  PaginationItem,
+} from '@/components/ui/pagination'
+import {
   Select,
   SelectContent,
   SelectItem,
@@ -25,6 +31,9 @@ import { Switch } from '@/components/ui/switch'
 import { useDialogState } from '@/hooks/use-dialog'
 import { useIsMobile } from '@/hooks/use-mobile'
 import { toIntlLocale } from '@/i18n/languages'
+import { formatNumber } from '@/lib/format'
+import { api } from '@/lib/http-client'
+import { requireServerSuccess } from '@/lib/server-error-message'
 
 import type { OpenDetectionDetail } from './dashboard-overview'
 import { useFeaturedScope } from './featured-api'
@@ -35,6 +44,7 @@ import {
   executionSchema,
   type DetectionExecution,
   type DrawingPreset,
+  type DetectionRound,
 } from './history-api'
 import { InlineFingerprintDetail, RoundThumbnail } from './history-detail'
 import {
@@ -79,11 +89,25 @@ export function DetectionHistory(props: {
     roundID?: string
   }>()
   const scope = props.mine ? 'mine' : 'all'
+  const groups = useQuery({
+    queryKey: [...historyKey, 'public-groups'],
+    enabled: drawing,
+    queryFn: async ({ signal }) => {
+      const response = await api.get('/api/user/groups', {
+        signal,
+        disableDuplicate: true,
+      })
+      return Object.keys(
+        requireServerSuccess(response.data).data as Record<string, unknown>
+      )
+    },
+    meta: { errorToast: false },
+  })
   const filters = {
     ...props.target,
     ...(group && { group }),
     ...(model && { model }),
-    ...(status && { status }),
+    ...(drawing ? { status: 'completed' } : status && { status }),
     ...(featured && { featured }),
   }
   const open = (id: string, trigger: HTMLElement) =>
@@ -93,29 +117,84 @@ export function DetectionHistory(props: {
       scope,
       ...(props.preset && { preset: props.preset }),
     })
+  const queryKey = [
+    ...historyKey,
+    'list',
+    props.kind,
+    scope,
+    props.preset,
+    filters,
+    ...(drawing ? [groups.data] : []),
+    ...(canManage ? [generation] : []),
+    4,
+  ]
+  const filterKey = JSON.stringify(queryKey)
+  const [pagination, setPagination] = useState({ key: filterKey, page: 0 })
+  if (pagination.key !== filterKey) {
+    setPagination({ key: filterKey, page: 0 })
+  }
   const query = useInfiniteQuery({
-    queryKey: [
-      ...historyKey,
-      'list',
-      props.kind,
-      scope,
-      props.preset,
-      filters,
-      ...(canManage ? [generation] : []),
-    ],
-    queryFn: ({ pageParam, signal }) =>
-      getDetectionHistory(
-        props.kind,
-        scope,
-        props.preset,
-        pageParam,
-        signal,
-        filters
-      ),
+    queryKey,
+    enabled: !drawing || groups.isSuccess,
+    queryFn: async ({ pageParam, signal }) => {
+      let cursor = pageParam
+      const items: DetectionRound[] = []
+      do {
+        const page = await getDetectionHistory(
+          props.kind,
+          scope,
+          props.preset,
+          cursor,
+          signal,
+          filters,
+          4 - items.length
+        )
+        if (!drawing) return page
+        items.push(
+          ...page.items.filter(
+            (item) =>
+              item.execution === 'completed' &&
+              item.has_artwork &&
+              (item.result === 'html' || item.result === 'rendered') &&
+              groups.data?.includes(item.group)
+          )
+        )
+        if (items.length >= 4 || !page.next) return { ...page, items }
+        cursor = page.next
+      } while (!signal.aborted)
+      throw new DOMException('Aborted', 'AbortError')
+    },
     initialPageParam: '',
     getNextPageParam: (page) => page.next || undefined,
   })
-  const items = query.data?.pages.flatMap((page) => page.items) ?? []
+  const pageIndex =
+    pagination.key === filterKey
+      ? Math.min(
+          pagination.page,
+          Math.max(0, (query.data?.pages.length ?? 1) - 1)
+        )
+      : 0
+  const page = query.data?.pages[pageIndex]
+  const items = page?.items ?? []
+  const cachedNext = query.data?.pages[pageIndex + 1]
+  const hasNext = Boolean(
+    page?.next && (!cachedNext || cachedNext.items.length > 0)
+  )
+  async function goToNextPage() {
+    let next = cachedNext
+    if (!next) {
+      const result = await query.fetchNextPage()
+      if (result.isError) return
+      next = result.data?.pages[pageIndex + 1]
+    }
+    if (next?.items.length) {
+      setPagination((current) =>
+        current.key === filterKey
+          ? { key: filterKey, page: pageIndex + 1 }
+          : current
+      )
+    }
+  }
   const promptLabels = new Map(
     props.presets?.map((preset) => [
       preset.id,
@@ -197,28 +276,30 @@ export function DetectionHistory(props: {
             />
           </>
         )}
-        <Select
-          value={status || 'all'}
-          onValueChange={(value) =>
-            setStatus(value === 'all' ? '' : (value ?? ''))
-          }
-        >
-          <SelectTrigger aria-label={t('Status')}>
-            <SelectValue>
-              {status
-                ? executionLabel(t, status as DetectionExecution)
-                : t('All statuses')}
-            </SelectValue>
-          </SelectTrigger>
-          <SelectContent>
-            <SelectItem value='all'>{t('All statuses')}</SelectItem>
-            {executionSchema.options.map((value) => (
-              <SelectItem key={value} value={value}>
-                {executionLabel(t, value)}
-              </SelectItem>
-            ))}
-          </SelectContent>
-        </Select>
+        {!drawing && (
+          <Select
+            value={status || 'all'}
+            onValueChange={(value) =>
+              setStatus(value === 'all' ? '' : (value ?? ''))
+            }
+          >
+            <SelectTrigger aria-label={t('Status')}>
+              <SelectValue>
+                {status
+                  ? executionLabel(t, status as DetectionExecution)
+                  : t('All statuses')}
+              </SelectValue>
+            </SelectTrigger>
+            <SelectContent>
+              <SelectItem value='all'>{t('All statuses')}</SelectItem>
+              {executionSchema.options.map((value) => (
+                <SelectItem key={value} value={value}>
+                  {executionLabel(t, value)}
+                </SelectItem>
+              ))}
+            </SelectContent>
+          </Select>
+        )}
         {props.kind === 'drawing' && (
           <>
             <label className='flex items-center gap-2 text-sm'>
@@ -235,9 +316,25 @@ export function DetectionHistory(props: {
           </>
         )}
       </div>
-      {query.isPending && <p role='status'>{t('Loading')}</p>}
-      {query.isError && (
-        <p role='alert'>{t('Could not load detection history.')}</p>
+      {query.isPending && !groups.isError && (
+        <p role='status'>{t('Loading')}</p>
+      )}
+      {(query.isError || (drawing && groups.isError)) && (
+        <div role='alert'>
+          <ErrorState
+            className='min-h-0'
+            title={t('Could not load detection history.')}
+            onRetry={() => {
+              if (drawing && groups.isError) {
+                void groups.refetch()
+              } else if (query.isFetchNextPageError) {
+                void goToNextPage()
+              } else {
+                void query.refetch()
+              }
+            }}
+          />
+        </div>
       )}
       {query.isSuccess && items.length === 0 && (
         <EmptyState title={t('No detection records')} />
@@ -256,7 +353,11 @@ export function DetectionHistory(props: {
               >
                 <div className='bg-muted grid aspect-video place-content-stretch overflow-hidden rounded-lg [&_img]:size-full [&_img]:object-contain'>
                   {round.has_artwork ? (
-                    <RoundThumbnail round={round} />
+                    <RoundThumbnail
+                      round={round}
+                      title={promptLabels.get(round.preset_id ?? '')}
+                      live
+                    />
                   ) : (
                     <span className='m-auto'>
                       <StatusBadge
@@ -273,8 +374,19 @@ export function DetectionHistory(props: {
                       ? presetLabel(t, round.preset_id)
                       : round.model)}
                 </strong>
-                <span className='truncate'>
-                  {round.model} · {round.group}
+                <span className='flex min-w-0 gap-1.5'>
+                  <StatusBadge
+                    copyable={false}
+                    variant='purple'
+                    className='featured-model'
+                    label={round.model}
+                  />
+                  <StatusBadge
+                    copyable={false}
+                    variant='blue'
+                    className='featured-group'
+                    label={round.group}
+                  />
                 </span>
                 <span className='text-muted-foreground text-xs'>
                   {authorLabel(t, round)} ·{' '}
@@ -380,10 +492,29 @@ export function DetectionHistory(props: {
                         className='h-auto min-w-0 justify-start p-0 text-left font-mono break-all whitespace-normal'
                         onClick={(event) => open(round.id, event.currentTarget)}
                       >
-                        {round.model}
+                        {drawing ? (
+                          <StatusBadge
+                            copyable={false}
+                            variant='purple'
+                            className='featured-model'
+                            label={round.model}
+                          />
+                        ) : (
+                          round.model
+                        )}
                       </Button>
                       <div className='text-muted-foreground text-xs break-all'>
-                        {round.group} · {authorLabel(t, round)}
+                        {drawing ? (
+                          <StatusBadge
+                            copyable={false}
+                            variant='blue'
+                            className='featured-group'
+                            label={round.group}
+                          />
+                        ) : (
+                          round.group
+                        )}{' '}
+                        · {authorLabel(t, round)}
                       </div>
                       {compact && (
                         <div className='text-muted-foreground text-xs'>
@@ -394,7 +525,12 @@ export function DetectionHistory(props: {
                     {drawing && (
                       <>
                         <td className='px-3 py-2'>
-                          <RoundThumbnail round={round} width={192} />
+                          <RoundThumbnail
+                            round={round}
+                            title={promptLabels.get(round.preset_id ?? '')}
+                            width={192}
+                            live
+                          />
                         </td>
                         <td className='text-muted-foreground px-3 py-2 text-xs'>
                           {round.preset_id
@@ -481,14 +617,40 @@ export function DetectionHistory(props: {
           </table>
         </div>
       )}
-      {query.hasNextPage && (
-        <Button
-          variant='outline'
-          disabled={query.isFetchingNextPage}
-          onClick={() => void query.fetchNextPage()}
-        >
-          {t('Load more')}
-        </Button>
+      {items.length > 0 && (
+        <Pagination aria-label={t('Detection history')}>
+          <PaginationContent>
+            <PaginationItem>
+              <Button
+                variant='outline'
+                size='sm'
+                disabled={pageIndex === 0 || query.isFetching}
+                onClick={() =>
+                  setPagination({ key: filterKey, page: pageIndex - 1 })
+                }
+              >
+                <ChevronLeft aria-hidden='true' />
+                {t('Previous page')}
+              </Button>
+            </PaginationItem>
+            <PaginationItem>
+              <span className='px-3 text-sm tabular-nums' aria-live='polite'>
+                {t('Page')} {formatNumber(pageIndex + 1, locale)}
+              </span>
+            </PaginationItem>
+            <PaginationItem>
+              <Button
+                variant='outline'
+                size='sm'
+                disabled={!hasNext || query.isFetching}
+                onClick={() => void goToNextPage()}
+              >
+                {t('Next page')}
+                <ChevronRight aria-hidden='true' />
+              </Button>
+            </PaginationItem>
+          </PaginationContent>
+        </Pagination>
       )}
       {canManage && editor?.generation === generation && (
         <Suspense fallback={<LoadingState inline message={t('Loading')} />}>

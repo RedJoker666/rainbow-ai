@@ -1,5 +1,5 @@
 import { useQuery } from '@tanstack/react-query'
-import { lazy, Suspense, useEffect, useState } from 'react'
+import { lazy, Suspense, useCallback, useEffect, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 
 import { CopyButton } from '@/components/copy-button'
@@ -116,22 +116,69 @@ export function DrawingThumbnail(props: {
 
 export function RoundThumbnail({
   round,
+  title,
+  width,
+  live = false,
 }: {
   round: DetectionRound
+  title?: string
   width?: number
+  live?: boolean
 }) {
   const { t } = useTranslation()
+  const [visible, setVisible] = useState(
+    typeof IntersectionObserver === 'undefined'
+  )
+  const [coverUnavailable, setCoverUnavailable] = useState(false)
+  const observe = useCallback((node: HTMLDivElement | null) => {
+    if (!node || typeof IntersectionObserver === 'undefined') return
+    const observer = new IntersectionObserver(
+      ([entry]) => setVisible(entry.isIntersecting),
+      { rootMargin: '200px' }
+    )
+    observer.observe(node)
+    return () => observer.disconnect()
+  }, [])
+  const detail = useQuery({
+    queryKey: [...historyKey, 'thumbnail', round.id],
+    queryFn: ({ signal }) => getDetectionDetail(round.id, signal),
+    enabled:
+      visible &&
+      live &&
+      round.has_artwork &&
+      round.result === 'html' &&
+      (!round.featured_id || coverUnavailable),
+    staleTime: Infinity,
+    retry: false,
+    meta: { errorToast: false },
+  })
   if (!round.has_artwork) return null
   if (round.result === 'rendered') {
     return <ArtworkImage id={round.id} thumbnail />
   }
   return (
-    <div className='bg-muted relative grid aspect-video place-items-center overflow-hidden rounded-lg text-xs'>
+    <div
+      ref={observe}
+      style={width ? { width } : undefined}
+      className='bg-muted relative grid aspect-video place-items-center overflow-hidden rounded-lg text-xs'
+    >
       <span className='line-clamp-3 px-3 text-center font-medium'>
-        {drawingPresetTitle(t, round.preset_id ?? '', undefined, false) ||
-          round.model}
+        {title || detail.data?.snapshot.preset_title || t('Artwork')}
       </span>
-      {round.featured_id && <StaticCover id={round.featured_id} />}
+      {round.featured_id && (
+        <StaticCover
+          id={round.featured_id}
+          onUnavailable={() => setCoverUnavailable(true)}
+        />
+      )}
+      {visible && detail.data?.snapshot.reply && (
+        <div className='pointer-events-none absolute inset-0'>
+          <DrawingPreview
+            mode='card'
+            markup={extractDrawingMarkup(detail.data.snapshot.reply)}
+          />
+        </div>
+      )}
     </div>
   )
 }

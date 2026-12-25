@@ -1699,7 +1699,10 @@ it('restores a task by id and reads private code by byte offset without resubmit
   expect(post).not.toHaveBeenCalled()
 })
 
-it('opens a challenge with the exact versioned prompt and no automatic model call', async () => {
+it('keeps the challenge prompt collapsed and copies or expands the exact input without running detection', async () => {
+  const user = userEvent.setup()
+  const copy = vi.spyOn(navigator.clipboard, 'writeText').mockResolvedValue()
+  const prompt = 'Water garden\n\nDraw water\nOne pond\nReturn HTML only.'
   const post = vi.spyOn(api, 'post')
   mockDrawingOptions(undefined, (path) =>
     path.endsWith('/presets')
@@ -1713,7 +1716,7 @@ it('opens a challenge with the exact versioned prompt and no automatic model cal
                 input_version: 'v2',
                 title: 'Water garden',
                 prompt: 'Draw water',
-                request_prompt: 'Actual model input',
+                request_prompt: prompt,
                 checks: ['One pond'],
                 category: 'Nature',
               },
@@ -1723,11 +1726,32 @@ it('opens a challenge with the exact versioned prompt and no automatic model cal
       : undefined
   )
   renderDashboard({ tab: 'drawing' })
-  await userEvent.click(
-    await screen.findByRole('button', { name: /Water garden/ })
-  )
-  expect(await screen.findByText('One pond')).toBeVisible()
-  expect(screen.getByText('Actual model input')).toBeInTheDocument()
+  await user.click(await screen.findByRole('button', { name: /Water garden/ }))
+  expect(
+    await screen.findByRole('heading', {
+      level: 3,
+      name: 'Prompt sent to the model',
+    })
+  ).toBeVisible()
+  expect(
+    screen.queryByText(/Signed-in users can view saved results/)
+  ).toBeNull()
+  expect(screen.queryByText('Visual review checklist')).toBeNull()
+  expect(screen.getByText(/Draw water/)).toBeVisible()
+  expect(screen.queryByText('Return HTML only.')).toBeNull()
+  const toggle = screen.getByRole('button', { name: 'View full prompt' })
+  expect(toggle).toHaveAttribute('aria-expanded', 'false')
+  await user.click(screen.getByRole('button', { name: 'Copy prompt' }))
+  expect(copy).toHaveBeenCalledWith(prompt)
+  expect(toggle).toHaveAttribute('aria-expanded', 'false')
+  await user.click(toggle)
+  expect(toggle).toHaveAttribute('aria-expanded', 'true')
+  expect(screen.getByText(/Return HTML only/).textContent).toBe(prompt)
+  expect(screen.queryByText('Draw water')).toBeNull()
+  expect(screen.queryByText('One pond')).toBeNull()
+  await user.keyboard('{Enter}')
+  expect(toggle).toHaveAttribute('aria-expanded', 'false')
+  await waitFor(() => expect(screen.queryByText(/Return HTML only/)).toBeNull())
   expect(post).not.toHaveBeenCalled()
 })
 
@@ -1778,6 +1802,7 @@ it('preserves the analysis window when returning from a work', async () => {
   const metric = { total: 1, successful: 1, timed: 1, seconds: 5 }
   const read = vi.spyOn(api, 'get').mockImplementation(async (path) => {
     let data: unknown = { items: [], groups: [], next: '', since: 0, until: 1 }
+    if (path === '/api/user/groups') data = { default: { ratio: 1, desc: '' } }
     if (path.endsWith('/analysis')) {
       data = {
         start: 1,

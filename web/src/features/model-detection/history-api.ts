@@ -162,13 +162,21 @@ export function getDetectionHistory(
   preset: string,
   cursor: string,
   signal: AbortSignal,
-  filters: HistoryFilters = {}
+  filters: HistoryFilters = {},
+  limit?: number
 ) {
   return read(
     '/history',
     z.object({ items: z.array(roundSchema), next: z.string() }),
     signal,
-    { ...filters, kind, scope, ...(preset && { preset }), cursor }
+    {
+      ...filters,
+      kind,
+      scope,
+      ...(preset && { preset }),
+      cursor,
+      ...(limit && { limit }),
+    }
   )
 }
 
