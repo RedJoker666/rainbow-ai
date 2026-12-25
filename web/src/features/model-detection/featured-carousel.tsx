@@ -180,7 +180,7 @@ function ArtworkAutoplay({ id }: { id: string }) {
         if (node.closest('[hidden]')) return
         setNear(entry.isIntersecting)
       },
-      { root: node.closest('[data-cover-track]'), rootMargin: '0px 100%' }
+      { root: node.closest('[data-cover-track]'), rootMargin: '0px 15%' }
     )
     observer.observe(node)
     return () => observer.disconnect()
@@ -205,7 +205,7 @@ export function StaticCover(props: { id: string; onUnavailable?: () => void }) {
         setRequested(true)
         observer.disconnect()
       },
-      { root: node.closest('[data-cover-track]'), rootMargin: '100% 100%' }
+      { root: node.closest('[data-cover-track]'), rootMargin: '30% 30%' }
     )
     observer.observe(node)
     return () => observer.disconnect()
@@ -234,6 +234,8 @@ export function StaticCover(props: { id: string; onUnavailable?: () => void }) {
           ref={attach}
           alt=''
           draggable={false}
+          loading='lazy'
+          decoding='async'
           className='pointer-events-none absolute inset-0 size-full bg-white object-cover'
           onError={(event) => {
             event.currentTarget.hidden = true

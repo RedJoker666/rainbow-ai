@@ -1,6 +1,8 @@
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import {
   ChevronDown,
+  ChevronLeft,
+  ChevronRight,
   Bike,
   Eclipse,
   TrainFront,
@@ -66,6 +68,7 @@ export function DrawingWorkbench(props: WorkbenchProps) {
   const presets = useDrawingPresets()
   const [term, setTerm] = useState('')
   const [category, setCategory] = useState('')
+  const promptTrack = useRef<HTMLDivElement>(null)
   const items = presets.data ?? []
   const categories = [
     ...new Set(
@@ -103,6 +106,14 @@ export function DrawingWorkbench(props: WorkbenchProps) {
         v?.toLowerCase().includes(term.trim().toLowerCase())
       )
   )
+  const movePrompts = (direction: number) => {
+    promptTrack.current?.scrollBy({
+      left: direction * (promptTrack.current.clientWidth * 0.85),
+      behavior: window.matchMedia?.('(prefers-reduced-motion: reduce)').matches
+        ? 'instant'
+        : 'smooth',
+    })
+  }
   return (
     <div className='grid min-w-0 grid-cols-1 gap-5'>
       <MyDrawingTasks open={(job) => props.onSearch({ job })} />
@@ -110,6 +121,26 @@ export function DrawingWorkbench(props: WorkbenchProps) {
         <h2 className='mr-auto text-lg font-semibold'>
           {t('Drawing prompt bank')}
         </h2>
+        {matches.length > 4 && (
+          <>
+            <Button
+              size='icon-sm'
+              variant='outline'
+              aria-label={t('Previous')}
+              onClick={() => movePrompts(-1)}
+            >
+              <ChevronLeft />
+            </Button>
+            <Button
+              size='icon-sm'
+              variant='outline'
+              aria-label={t('Next')}
+              onClick={() => movePrompts(1)}
+            >
+              <ChevronRight />
+            </Button>
+          </>
+        )}
         <Input
           className='max-w-64'
           type='search'
@@ -142,7 +173,10 @@ export function DrawingWorkbench(props: WorkbenchProps) {
         <Button onClick={() => void presets.refetch()}>{t('Retry')}</Button>
       )}
       {presets.isSuccess && !matches.length && <p>{t('No results found')}</p>}
-      <div className='grid min-w-0 gap-4 sm:grid-cols-2 xl:grid-cols-4'>
+      <div
+        ref={promptTrack}
+        className='flex min-w-0 snap-x [scrollbar-width:none] gap-4 overflow-x-auto pb-1'
+      >
         {matches.map((p) => {
           const [Icon, tone] = illustrations[p.id] ?? [
             CodeXml,
@@ -151,7 +185,7 @@ export function DrawingWorkbench(props: WorkbenchProps) {
           return (
             <div
               key={p.id}
-              className='group bg-card hover:border-primary/40 flex min-w-0 flex-col rounded-xl border p-4 motion-safe:transition-colors'
+              className='group bg-card hover:border-primary/40 flex min-w-0 shrink-0 basis-[82%] snap-start flex-col rounded-xl border p-4 motion-safe:transition-colors sm:basis-[46%] lg:basis-[24%]'
             >
               <button
                 type='button'

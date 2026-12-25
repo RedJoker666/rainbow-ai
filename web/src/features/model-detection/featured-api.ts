@@ -428,9 +428,10 @@ export function useFeaturedCover(id: string, enabled: boolean) {
   const active = enabled && idSchema.safeParse(id).success ? scope : 0
   return useQuery({
     ...queryDefaults,
-    // Published covers are immutable. List refreshes revoke withdrawn IDs,
-    // and gcTime releases the blob when the last card unmounts.
+    // Published covers are immutable. Keep nearby cards warm briefly so a
+    // horizontal swipe back does not download the same cover again.
     staleTime: Infinity,
+    gcTime: 60_000,
     queryKey: [featured, active, 'media', active ? id : '', 'cover'],
     queryFn: readFeatured(active, (signal) => getFeaturedCover(id, signal)),
   })
@@ -458,9 +459,16 @@ export function useFeaturedContent(
 ) {
   const scope = useFeaturedScope()
   const active = enabled && idSchema.safeParse(id).success ? scope : 0
+  const card = mode === 'card'
   return useQuery({
     ...queryDefaults,
-    // Opening a viewer rechecks publication without restarting a running thumbnail.
+    // Card previews are short-lived and can be reused while swiping. Opening
+    // a viewer still rechecks publication without restarting a running card.
+    ...(card && {
+      gcTime: 60_000,
+      staleTime: 60_000,
+      refetchOnMount: false,
+    }),
     queryKey: [
       featured,
       active,
