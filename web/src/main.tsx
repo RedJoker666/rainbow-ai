@@ -18,9 +18,10 @@ For commercial licensing, please contact support@quantumnous.com
 */
 import { QueryClientProvider } from '@tanstack/react-query'
 import { RouterProvider, createRouter } from '@tanstack/react-router'
-import { StrictMode } from 'react'
+import { StrictMode, Suspense } from 'react'
 import ReactDOM from 'react-dom/client'
 
+import { homePageContentQueryOptions } from '@/features/home/api'
 import { installBuildMetadata } from '@/lib/build-metadata'
 import { applyFaviconToDom } from '@/lib/dom-utils'
 import '@/lib/dayjs'
@@ -54,6 +55,13 @@ const router = createRouter({
   defaultPreload: 'intent',
   defaultPreloadStaleTime: 0,
 })
+
+// Fetch public home assets alongside startup checks. The router still runs
+// every guard and handles any chunk error on the actual navigation.
+if (window.location.pathname === '/') {
+  void router.loadRouteChunk(router.routesById['/'])?.catch(() => {})
+  void queryClient.prefetchQuery(homePageContentQueryOptions)
+}
 
 // Register the router instance for type safety
 declare module '@tanstack/react-router' {
@@ -114,7 +122,11 @@ if (!rootElement.innerHTML) {
         <ThemeProvider>
           <FontProvider>
             <DirectionProvider>
-              <RouterProvider router={router} />
+              <Suspense
+                fallback={<div className='bg-background min-h-screen' />}
+              >
+                <RouterProvider router={router} />
+              </Suspense>
             </DirectionProvider>
           </FontProvider>
         </ThemeProvider>
