@@ -35,8 +35,15 @@ export interface ApiResponse<T = unknown> {
 export type TopupInfoResponse = ApiResponse<TopupInfo>
 export type RedemptionResponse = ApiResponse<number>
 export type AmountResponse = ApiResponse<string>
+export interface AlipayCheckout {
+  trade_no: string
+  money: string
+  qrcode: string
+  payurl: string
+}
 export type PaymentResponse = ApiResponse<Record<string, unknown>> & {
   url?: string
+  checkout?: AlipayCheckout
 }
 export type StripePaymentResponse = ApiResponse<{ pay_link: string }>
 export type AffiliateCodeResponse = ApiResponse<string>
@@ -180,6 +187,7 @@ export interface RedemptionRequest {
  * Payment request parameters
  */
 export interface PaymentRequest {
+  device?: 'pc' | 'mobile'
   /** Topup amount */
   amount: number
   /** Payment method identifier */

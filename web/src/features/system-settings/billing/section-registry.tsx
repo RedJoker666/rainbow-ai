@@ -137,6 +137,7 @@ const BILLING_SECTIONS = [
           PayAddress: settings.PayAddress,
           EpayId: settings.EpayId,
           EpayKey: settings.EpayKey,
+          ShuheAlipayInline: settings['payment_setting.shuhe_alipay_inline'],
           EpaySignType: settings['payment_setting.epay_sign_type'],
           EpayMerchantPrivateKey:
             settings['payment_setting.epay_merchant_private_key'],

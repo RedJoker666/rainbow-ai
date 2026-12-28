@@ -113,6 +113,7 @@ const paymentSchema = z.object({
   }, 'Provide a valid callback URL starting with http:// or https://'),
   EpayId: z.string(),
   EpayKey: z.string(),
+  ShuheAlipayInline: z.boolean(),
   EpaySignType: z.string(),
   EpayMerchantPrivateKey: z.string(),
   EpayPlatformPublicKey: z.string(),
@@ -435,6 +436,7 @@ export function PaymentSettingsSection({
       PayAddress: removeTrailingSlash(values.PayAddress),
       EpayId: values.EpayId.trim(),
       EpayKey: values.EpayKey.trim(),
+      ShuheAlipayInline: values.ShuheAlipayInline,
       EpaySignType: values.EpaySignType,
       EpayMerchantPrivateKey: values.EpayMerchantPrivateKey.trim(),
       EpayPlatformPublicKey: values.EpayPlatformPublicKey.trim(),
@@ -480,6 +482,7 @@ export function PaymentSettingsSection({
       PayAddress: removeTrailingSlash(initialRef.current.PayAddress),
       EpayId: initialRef.current.EpayId.trim(),
       EpayKey: initialRef.current.EpayKey.trim(),
+      ShuheAlipayInline: initialRef.current.ShuheAlipayInline,
       EpaySignType: initialRef.current.EpaySignType,
       EpayMerchantPrivateKey: initialRef.current.EpayMerchantPrivateKey.trim(),
       EpayPlatformPublicKey: initialRef.current.EpayPlatformPublicKey.trim(),
@@ -558,6 +561,12 @@ export function PaymentSettingsSection({
       })
     }
 
+    if (sanitized.ShuheAlipayInline !== initial.ShuheAlipayInline) {
+      updates.push({
+        key: 'payment_setting.shuhe_alipay_inline',
+        value: sanitized.ShuheAlipayInline,
+      })
+    }
     if (sanitized.EpaySignType !== initial.EpaySignType) {
       updates.push({
         key: 'payment_setting.epay_sign_type',
@@ -1381,6 +1390,30 @@ export function PaymentSettingsSection({
                           </FormDescription>
                           <FormMessage />
                         </FormItem>
+                      )}
+                    />
+                    <FormField
+                      control={form.control}
+                      name='ShuheAlipayInline'
+                      render={({ field }) => (
+                        <SettingsSwitchItem>
+                          <SettingsSwitchContent>
+                            <FormLabel>
+                              {t('Show Alipay QR codes in the wallet')}
+                            </FormLabel>
+                            <FormDescription>
+                              {t(
+                                'For ShuhePay V1 (https://yisudian.com) only. Turn off to use the hosted checkout.'
+                              )}
+                            </FormDescription>
+                          </SettingsSwitchContent>
+                          <FormControl>
+                            <Switch
+                              checked={field.value}
+                              onCheckedChange={field.onChange}
+                            />
+                          </FormControl>
+                        </SettingsSwitchItem>
                       )}
                     />
                   </div>

@@ -16,7 +16,10 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
+import { useQuery } from '@tanstack/react-query'
 import { Loader2 } from 'lucide-react'
+import { QRCodeSVG } from 'qrcode.react'
+import { useEffect, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 
 import {
@@ -29,17 +32,21 @@ import {
   AlertDialogHeader,
   AlertDialogTitle,
 } from '@/components/ui/alert-dialog'
+import { Button, buttonVariants } from '@/components/ui/button'
 import { Skeleton } from '@/components/ui/skeleton'
 import { formatLocalCurrencyAmount } from '@/lib/currency'
 
+import { getAlipayStatus } from '../../api'
 import { DEFAULT_DISCOUNT_RATE } from '../../constants'
 import { formatCurrency, getPaymentIcon } from '../../lib'
-import type { PaymentMethod } from '../../types'
+import type { AlipayCheckout, PaymentMethod } from '../../types'
 
 interface PaymentConfirmDialogProps {
   open: boolean
   onOpenChange: (open: boolean) => void
   onConfirm: () => void
+  checkout?: AlipayCheckout
+  onPaid: () => void
   topupAmount: number
   paymentAmount: number
   paymentMethod: PaymentMethod | undefined
@@ -53,6 +60,8 @@ export function PaymentConfirmDialog({
   open,
   onOpenChange,
   onConfirm,
+  checkout,
+  onPaid,
   topupAmount,
   paymentAmount,
   paymentMethod,
@@ -65,6 +74,20 @@ export function PaymentConfirmDialog({
   const hasDiscount = discountRate > 0 && discountRate < 1 && paymentAmount > 0
   const originalAmount = hasDiscount ? paymentAmount / discountRate : 0
   const discountAmount = hasDiscount ? originalAmount - paymentAmount : 0
+
+  if (open && checkout) {
+    return (
+      <AlertDialog open={open} onOpenChange={onOpenChange}>
+        <AlertDialogContent className='max-sm:w-[calc(100vw-1.5rem)] sm:max-w-md'>
+          <AlipayCheckoutContent
+            key={checkout.trade_no}
+            checkout={checkout}
+            onPaid={onPaid}
+          />
+        </AlertDialogContent>
+      </AlertDialog>
+    )
+  }
 
   return (
     <AlertDialog open={open} onOpenChange={onOpenChange}>
@@ -152,5 +175,99 @@ export function PaymentConfirmDialog({
         </AlertDialogFooter>
       </AlertDialogContent>
     </AlertDialog>
+  )
+}
+
+function AlipayCheckoutContent({
+  checkout,
+  onPaid,
+}: {
+  checkout: AlipayCheckout
+  onPaid: () => void
+}) {
+  const { t } = useTranslation()
+  const [paused, setPaused] = useState(false)
+  useEffect(() => {
+    const timer = window.setTimeout(() => setPaused(true), 10 * 60 * 1000)
+    return () => window.clearTimeout(timer)
+  }, [])
+
+  const {
+    data: status,
+    isError,
+    isFetching,
+    refetch,
+  } = useQuery({
+    queryKey: ['wallet', 'alipay', checkout.trade_no],
+    queryFn: ({ signal }) => getAlipayStatus(checkout.trade_no, signal),
+    enabled: !paused,
+    refetchInterval: (query) => {
+      const current = query.state.data
+      return !current || current === 'pending' ? 2500 : false
+    },
+    retry: false,
+    gcTime: 0,
+    meta: { errorToast: false },
+  })
+
+  useEffect(() => {
+    if (status === 'success') onPaid()
+  }, [status, onPaid])
+
+  const failed = status === 'failed' || status === 'expired'
+  const instructions = checkout.qrcode
+    ? t('Scan with Alipay to pay')
+    : t('Open Alipay to complete your payment')
+  const progress = paused
+    ? t('Automatic payment checks paused')
+    : t('Waiting for payment')
+  return (
+    <>
+      <AlertDialogHeader>
+        <AlertDialogTitle>{t('Alipay')}</AlertDialogTitle>
+        <AlertDialogDescription>
+          {failed ? t('Payment request failed') : instructions}
+        </AlertDialogDescription>
+      </AlertDialogHeader>
+      {!failed && (
+        <div className='flex flex-col items-center gap-3'>
+          <span className='text-2xl font-semibold'>
+            ¥{formatCurrency(checkout.money)}
+          </span>
+          {checkout.qrcode && (
+            <QRCodeSVG
+              value={checkout.qrcode}
+              size={232}
+              marginSize={4}
+              title={t('Scan with Alipay to pay')}
+              className='max-w-full rounded-lg border bg-white'
+            />
+          )}
+          {checkout.payurl && (
+            <a
+              className={buttonVariants()}
+              href={checkout.payurl}
+              target='_blank'
+              rel='noopener noreferrer'
+            >
+              {t('Pay with Alipay')}
+            </a>
+          )}
+          <p role='status' className='text-muted-foreground text-sm'>
+            {isError
+              ? t('Unable to confirm payment. Check the status again.')
+              : progress}
+          </p>
+        </div>
+      )}
+      <AlertDialogFooter>
+        <AlertDialogCancel>{t('Close')}</AlertDialogCancel>
+        {!failed && (
+          <Button disabled={isFetching} onClick={() => void refetch()}>
+            {t('Check payment status')}
+          </Button>
+        )}
+      </AlertDialogFooter>
+    </>
   )
 }

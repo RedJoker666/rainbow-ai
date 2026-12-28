@@ -20,6 +20,7 @@ import i18next from 'i18next'
 import { useState, useCallback } from 'react'
 import { toast } from 'sonner'
 
+import { useIsMobile } from '@/hooks/use-mobile'
 import { handleServerError } from '@/lib/handle-server-error'
 
 import {
@@ -31,13 +32,14 @@ import {
   requestStripePayment,
   isApiSuccess,
 } from '../api'
+import { PAYMENT_TYPES } from '../constants'
 import {
   isStripePayment,
   isWaffoPayment,
   isWaffoPancakePayment,
   submitPaymentForm,
 } from '../lib'
-import type { AmountRequest, AmountResponse } from '../types'
+import type { AlipayCheckout, AmountRequest, AmountResponse } from '../types'
 
 // ============================================================================
 // Payment Hook
@@ -82,6 +84,8 @@ export async function requestPaymentAmount(
 }
 
 export function usePayment() {
+  const mobile = useIsMobile()
+  const [checkout, setCheckout] = useState<AlipayCheckout>()
   const [amount, setAmount] = useState<number>(0)
   const [calculating, setCalculating] = useState(false)
   const [processing, setProcessing] = useState(false)
@@ -115,6 +119,7 @@ export function usePayment() {
 
         const isStripe = isStripePayment(paymentType)
         const amount = Math.floor(topupAmount)
+        const device = mobile ? 'mobile' : 'pc'
 
         const response = isStripe
           ? await requestStripePayment({
@@ -124,10 +129,17 @@ export function usePayment() {
           : await requestPayment({
               amount,
               payment_method: paymentType,
+              device: paymentType === PAYMENT_TYPES.ALIPAY ? device : undefined,
             })
 
         if (!isApiSuccess(response)) {
           handleServerError(response, i18next.t('Payment request failed'))
+          return false
+        }
+
+        if ('checkout' in response && response.checkout) {
+          setCheckout(response.checkout)
+          // Keep the confirmation dialog open until the order is credited.
           return false
         }
 
@@ -156,10 +168,12 @@ export function usePayment() {
         setProcessing(false)
       }
     },
-    []
+    [mobile]
   )
 
   return {
+    checkout,
+    setCheckout,
     amount,
     calculating,
     processing,

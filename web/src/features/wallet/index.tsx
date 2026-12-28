@@ -18,6 +18,7 @@ For commercial licensing, please contact support@quantumnous.com
 */
 import { useState, useEffect, useCallback, useMemo, useRef } from 'react'
 import { useTranslation } from 'react-i18next'
+import { toast } from 'sonner'
 
 import { SectionPageLayout } from '@/components/layout'
 import { useStatus } from '@/hooks/use-status'
@@ -91,6 +92,8 @@ export function Wallet(props: WalletProps) {
       : currency?.usdExchangeRate || 1
   }, [currency?.quotaDisplayType, currency?.usdExchangeRate])
   const {
+    checkout,
+    setCheckout,
     amount: paymentAmount,
     calculating,
     processing,
@@ -354,7 +357,18 @@ export function Wallet(props: WalletProps) {
 
       <PaymentConfirmDialog
         open={confirmDialogOpen}
-        onOpenChange={setConfirmDialogOpen}
+        checkout={checkout}
+        onOpenChange={(open) => {
+          if (processing) return
+          setConfirmDialogOpen(open)
+          if (!open) setCheckout(undefined)
+        }}
+        onPaid={() => {
+          setConfirmDialogOpen(false)
+          setCheckout(undefined)
+          toast.success(t('Top-up successful'))
+          void fetchUser()
+        }}
         onConfirm={handlePaymentConfirm}
         topupAmount={topupAmount}
         paymentAmount={paymentAmount}

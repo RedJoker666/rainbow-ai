@@ -5,6 +5,7 @@ import (
 	"crypto/rsa"
 	"crypto/x509"
 	"encoding/base64"
+	"io"
 	"maps"
 	"net/http"
 	"net/http/httptest"
@@ -505,4 +506,154 @@ func TestUpdateOptionValidatesEpaySignSettings(t *testing.T) {
 	assert.Equal(t, operation_setting.EpaySignTypeMD5, returned[signTypeKey])
 	assert.Equal(t, platformPublicKey, returned[publicKeyKey])
 	assert.NotContains(t, returned, privateKeyKey)
+}
+
+func TestShuheAlipayCheckout(t *testing.T) {
+	setupEpayCallbackTest(t)
+	db := setupManageUserTestDB(t)
+	// Initialize the dialect-specific group column used by GetUserGroup.
+	t.Setenv("LOG_SQL_DSN", "")
+	logDB, master := model.LOG_DB, common.IsMasterNode
+	common.IsMasterNode = false
+	err := model.InitLogDB()
+	model.LOG_DB, common.IsMasterNode = logDB, master
+	require.NoError(t, err)
+	require.NoError(t, db.AutoMigrate(&model.TopUp{}))
+	user := model.User{Username: "shuhe", Group: "default", Quota: 10}
+	require.NoError(t, db.Create(&user).Error)
+	settings := operation_setting.GetPaymentSetting()
+	oldInline, oldTransport := settings.ShuheAlipayInline, shuheHTTP.Transport
+	oldPrice, oldMin := operation_setting.Price, operation_setting.MinTopUp
+	oldQuota := common.QuotaPerUnit
+	t.Cleanup(func() {
+		settings.ShuheAlipayInline, shuheHTTP.Transport = oldInline, oldTransport
+		operation_setting.Price, operation_setting.MinTopUp = oldPrice, oldMin
+		common.QuotaPerUnit = oldQuota
+	})
+	operation_setting.PayAddress = "https://yisudian.com/"
+	operation_setting.EpayId = "1234"
+	operation_setting.EpayKey = "shuhe-test-key"
+	settings.EpaySignType = epay.SignTypeMD5
+	settings.ShuheAlipayInline = true
+	operation_setting.Price, operation_setting.MinTopUp, common.QuotaPerUnit = 1.25, 1, 100
+	client := GetEpayClient()
+	require.NotNil(t, client)
+	queries := 0
+	details := map[string]any{"code": 1, "status": 1, "pid": 1234, "trade_no": "upstream", "type": "alipay", "money": "2.50"}
+	checkout := map[string]any{"code": 1, "trade_no": "upstream", "qrcode": "https://qr.alipay.com/test"}
+	shuheHTTP.Transport = emailHTTPTransport(func(r *http.Request) (*http.Response, error) {
+		assert.Equal(t, "yisudian.com", r.URL.Host)
+		var body []byte
+		var err error
+		switch r.URL.Path {
+		case "/mapi.php":
+			assert.Equal(t, "POST", r.Method)
+			require.NoError(t, r.ParseForm())
+			params := map[string]string{}
+			for key := range r.PostForm {
+				params[key] = r.PostForm.Get(key)
+			}
+			verified, errVerify := client.Verify(params)
+			require.NoError(t, errVerify)
+			require.True(t, verified.VerifyStatus)
+			assert.Equal(t, "2.50", params["money"])
+			assert.Equal(t, "alipay", params["type"])
+			assert.Equal(t, "https://dashboard.example.com/wallet", params["return_url"])
+			assert.Equal(t, "https://dashboard.example.com/api/user/epay/notify", params["notify_url"])
+			assert.NotEmpty(t, params["clientip"])
+			assert.NotNil(t, model.GetTopUpByTradeNo(params["out_trade_no"]))
+			if params["device"] == "mobile" {
+				body = []byte(`{"code":1,"trade_no":"mobile","payurl":"https://pay.example.com/mobile"}`)
+			} else {
+				assert.Equal(t, "pc", params["device"])
+				body, err = common.Marshal(checkout)
+			}
+		case "/api.php":
+			queries++
+			assert.Equal(t, "GET", r.Method)
+			q := r.URL.Query()
+			assert.Equal(t, "order", q.Get("act"))
+			assert.Equal(t, "1234", q.Get("pid"))
+			assert.Equal(t, operation_setting.EpayKey, q.Get("key"))
+			assert.Equal(t, details["out_trade_no"], q.Get("out_trade_no"))
+			body, err = common.Marshal(details)
+		default:
+			t.Fatalf("unexpected payment path %s", r.URL.Path)
+		}
+		require.NoError(t, err)
+		return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(string(body)))}, nil
+	})
+	request := func(handler gin.HandlerFunc, id int, body string) string {
+		w := httptest.NewRecorder()
+		c, _ := gin.CreateTestContext(w)
+		c.Set("id", id)
+		c.Request = httptest.NewRequest(http.MethodPost, "/", strings.NewReader(body))
+		handler(c)
+		assert.NotContains(t, w.Body.String(), operation_setting.EpayKey)
+		return w.Body.String()
+	}
+	start := func() string {
+		body := request(RequestEpay, user.Id, `{"amount":2,"payment_method":"alipay","device":"pc"}`)
+		var result struct {
+			Checkout struct {
+				TradeNo string `json:"trade_no"`
+				QRCode  string `json:"qrcode"`
+				Money   string `json:"money"`
+			} `json:"checkout"`
+		}
+		require.NoError(t, common.UnmarshalJsonStr(body, &result))
+		require.NotEmpty(t, result.Checkout.TradeNo, body)
+		assert.Equal(t, "2.50", result.Checkout.Money)
+		assert.Equal(t, checkout["qrcode"], result.Checkout.QRCode)
+		details["out_trade_no"] = result.Checkout.TradeNo
+		return result.Checkout.TradeNo
+	}
+	notify := func(no string) string {
+		params, err := client.SignParams(map[string]string{"trade_status": epay.StatusTradeSuccess, "out_trade_no": no, "trade_no": "upstream", "money": "2.50", "type": "alipay"})
+		require.NoError(t, err)
+		form := url.Values{}
+		for k, v := range params {
+			form.Set(k, v)
+		}
+		w := httptest.NewRecorder()
+		c, _ := gin.CreateTestContext(w)
+		c.Request = httptest.NewRequest(http.MethodGet, "/api/user/epay/notify?"+form.Encode(), nil)
+		EpayNotify(c)
+		return w.Body.String()
+	}
+	no := start()
+	statusBody := `{"trade_no":"` + no + `"}`
+	assert.Contains(t, request(ShuheAlipayStatus, user.Id+1, statusBody), `"success":false`)
+	assert.Zero(t, queries)
+	details["status"] = 0
+	assert.Contains(t, request(ShuheAlipayStatus, user.Id, statusBody), `"status":"pending"`)
+	assert.Contains(t, request(ShuheAlipayStatus, user.Id, statusBody), `"status":"pending"`)
+	assert.Equal(t, 1, queries)
+	details["status"] = 1
+	for key, wrong := range map[string]any{"pid": 4321, "trade_no": "other", "money": "2.51", "type": "wxpay", "status": 0, "code": -1} {
+		original := details[key]
+		details[key] = wrong
+		assert.Equal(t, "fail", notify(no), key)
+		details[key] = original
+		assert.Equal(t, common.TopUpStatusPending, model.GetTopUpByTradeNo(no).Status)
+	}
+	settings.ShuheAlipayInline = false
+	assert.Equal(t, "success", notify(no))
+	assert.Equal(t, "success", notify(no))
+	assert.Contains(t, request(ShuheAlipayStatus, user.Id, statusBody), `"status":"success"`)
+	assert.Contains(t, request(RequestEpay, user.Id, `{"amount":2,"payment_method":"alipay","device":"pc"}`), "submit.php")
+	settings.ShuheAlipayInline = true
+	no = start()
+	details["pid"], details["status"] = "1234", "1"
+	assert.Contains(t, request(ShuheAlipayStatus, user.Id, `{"trade_no":"`+no+`"}`), `"status":"success"`)
+	assert.Equal(t, "success", notify(no))
+	var updated model.User
+	require.NoError(t, db.First(&updated, user.Id).Error)
+	assert.Equal(t, 410, updated.Quota)
+	assert.Contains(t, request(RequestEpay, user.Id, `{"amount":2,"payment_method":"alipay","device":"mobile"}`), "https://pay.example.com/mobile")
+	delete(checkout, "qrcode")
+	checkout["payurl"] = "javascript:alert(1)"
+	assert.NotContains(t, request(RequestEpay, user.Id, `{"amount":2,"payment_method":"alipay","device":"pc"}`), `"checkout"`)
+	operation_setting.PayAddress = "https://yisudian.com.example.org"
+	assert.Contains(t, request(RequestEpay, user.Id, `{"amount":2,"payment_method":"alipay","device":"pc"}`), "submit.php")
 }

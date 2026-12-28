@@ -17,6 +17,7 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import { api } from '@/lib/api'
+import { requireServerSuccess } from '@/lib/server-error-message'
 
 import type {
   RedemptionRequest,
@@ -119,6 +120,15 @@ export async function requestPayment(
     ...res.data,
     url: res.data.url || (res as unknown as { url?: string }).url,
   }
+}
+
+export async function getAlipayStatus(tradeNo: string, signal: AbortSignal) {
+  const res = await api.post<ApiResponse<{ status: string }>>(
+    '/api/user/topup/status',
+    { trade_no: tradeNo },
+    { signal, skipErrorHandler: true, skipBusinessError: true }
+  )
+  return requireServerSuccess(res.data).data?.status
 }
 
 /**

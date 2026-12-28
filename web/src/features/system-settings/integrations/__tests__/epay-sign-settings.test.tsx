@@ -34,6 +34,7 @@ const defaults: PaymentValues = {
   PayAddress: 'https://pay.example.com',
   EpayId: '1001',
   EpayKey: '',
+  ShuheAlipayInline: true,
   EpaySignType: 'MD5',
   EpayMerchantPrivateKey: '',
   EpayPlatformPublicKey: '',
@@ -135,6 +136,24 @@ describe('Epay signature type', () => {
     expect(
       screen.getByRole('textbox', { name: 'Platform public key' })
     ).toBeVisible()
+  })
+
+  it('can switch ShuhePay Alipay back to hosted checkout', async () => {
+    const request = vi
+      .spyOn(api, 'put')
+      .mockResolvedValue({ data: { success: true } })
+    const user = await openEpayTab({ PayAddress: 'https://yisudian.com' })
+    const toggle = screen.getByRole('switch', {
+      name: 'Show Alipay QR codes in the wallet',
+    })
+    expect(toggle).toBeChecked()
+    await user.click(toggle)
+    await user.click(screen.getByRole('button', { name: 'Save all settings' }))
+    await waitFor(() =>
+      expect(request.mock.calls.map((call) => call[1])).toEqual([
+        { key: 'payment_setting.shuhe_alipay_inline', value: false },
+      ])
+    )
   })
 
   it('saves both RSA keys before switching the signature type', async () => {
