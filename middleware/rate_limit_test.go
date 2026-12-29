@@ -78,6 +78,38 @@ func TestRedisIPRateLimiterThresholdTTLAndNamespace(t *testing.T) {
 	assert.True(t, redisServer.Exists(legacyKey), "the v2 counter must not touch an old list key")
 }
 
+func TestSessionOperationsDoNotConsumeLoginRateLimit(t *testing.T) {
+	useRateLimitMiniRedis(t)
+	previousEnabled := common.CriticalRateLimitEnable
+	previousNum := common.CriticalRateLimitNum
+	previousDuration := common.CriticalRateLimitDuration
+	t.Cleanup(func() {
+		common.CriticalRateLimitEnable = previousEnabled
+		common.CriticalRateLimitNum = previousNum
+		common.CriticalRateLimitDuration = previousDuration
+	})
+	common.CriticalRateLimitEnable = true
+	common.CriticalRateLimitNum = 1
+	common.CriticalRateLimitDuration = 1200
+
+	router := gin.New()
+	require.NoError(t, router.SetTrustedProxies(nil))
+	handler := func(c *gin.Context) { c.Status(http.StatusNoContent) }
+	router.POST("/refresh", ScopedCriticalRateLimit("session-refresh"), handler)
+	router.POST("/logout", ScopedCriticalRateLimit("session-logout"), handler)
+	router.POST("/login", CriticalRateLimit(), handler)
+
+	for _, path := range []string{"/refresh", "/logout", "/login"} {
+		for _, want := range []int{http.StatusNoContent, http.StatusTooManyRequests} {
+			request := httptest.NewRequest(http.MethodPost, path, nil)
+			request.RemoteAddr = "192.0.2.10:12345"
+			response := httptest.NewRecorder()
+			router.ServeHTTP(response, request)
+			assert.Equal(t, want, response.Code, path)
+		}
+	}
+}
+
 func TestRedisUserRateLimiterUsesSharedFixedWindow(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	redisServer, _ := useRateLimitMiniRedis(t)

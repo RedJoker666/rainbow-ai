@@ -204,8 +204,17 @@ func GlobalAPIRateLimit() func(c *gin.Context) {
 }
 
 func CriticalRateLimit() func(c *gin.Context) {
+	return criticalIPRateLimit("CT")
+}
+
+// ScopedCriticalRateLimit gives a critical operation its own per-IP counter.
+func ScopedCriticalRateLimit(scope string) func(c *gin.Context) {
+	return criticalIPRateLimit("CT:" + scope + ":")
+}
+
+func criticalIPRateLimit(mark string) func(c *gin.Context) {
 	if common.CriticalRateLimitEnable {
-		return rateLimitFactory(common.CriticalRateLimitNum, common.CriticalRateLimitDuration, "CT")
+		return rateLimitFactory(common.CriticalRateLimitNum, common.CriticalRateLimitDuration, mark)
 	}
 	return defNext
 }
